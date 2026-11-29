@@ -1,0 +1,69 @@
+# 実験 0043 の解析・独立の検算のためのローカル Docker（Compose が唯一の入口）。手順は README.md
+#
+#   docker compose build                     # 手順 4（.env の BASE_IMAGE を使う）
+#   docker compose run --rm check-env        # 環境の記録（メモリー・cgroup・swap・ディスク）
+#   docker compose run --rm setup            # 固定 commit の clean checkout・原記録の展開と照合（ネットワークを使うのはここだけ）
+#   docker compose run --rm preflight        # 来歴の照合
+#   docker compose run --rm capacity         # 合成の記録だけの全件相当の容量試験
+#   docker compose run --rm export-check     # Claude に返すパッケージ（GO の前）
+#   ---- ここから先は、ChatGPT の明示の実行 GO の後だけ（.env に EXECUTION_GO を書いてから）----
+#   docker compose run --rm analyze          # 解析を一度だけ
+#   docker compose run --rm recheck          # valid が true のときだけ、検算を一度だけ
+#   docker compose run --rm export-final     # Claude に返すパッケージ（結果）
+#
+# メモリーの上限（mem_limit）は付けない：WSL2 の VM の上限（.wslconfig）がそのまま効く。GPU・Ollama は使わない
+
+name: anima-0043-local
+
+x-kit: &kit
+  image: anima-0043-local:py3.13.18
+  build:
+    context: .
+    args:
+      BASE_IMAGE: ${BASE_IMAGE:?.env に BASE_IMAGE（digest 付き）がない。README の手順 4}
+  pull_policy: never        # 手元でビルドしたイメージだけを使う（Docker Hub に取りに行かない）
+  network_mode: none        # 外へは何も送らない（setup だけが GitHub から固定 commit を取り寄せる）
+  cgroup: host              # cgroup の全階層の上限を、コンテナの中から読めるようにする（記録のため。資源は変えない）
+  environment:
+    PYTHONPATH: /work/repo/src
+    EXECUTION_GO: ${EXECUTION_GO:-}
+  volumes:
+    - work:/work
+    - ./in:/in:ro
+    - ./out:/out
+  working_dir: /work/repo
+
+services:
+  check-env:
+    <<: *kit
+    working_dir: /work
+    command: ["python", "/kit/env_report.py", "check"]
+  setup:
+    <<: *kit
+    network_mode: bridge
+    working_dir: /work
+    command: ["python", "/kit/setup.py"]
+  preflight:
+    <<: *kit
+    command: ["python", "/kit/preflight.py", "check"]
+  capacity:
+    <<: *kit
+    command: ["bash", "/kit/capacity.sh"]
+  export-check:
+    <<: *kit
+    working_dir: /work
+    command: ["python", "/kit/export.py", "check"]
+  analyze:
+    <<: *kit
+    command: ["bash", "/kit/analyze_once.sh"]
+  recheck:
+    <<: *kit
+    command: ["bash", "/kit/recheck_once.sh"]
+  export-final:
+    <<: *kit
+    working_dir: /work
+    command: ["python", "/kit/export.py", "final"]
+
+volumes:
+  work:
+    name: anima-0043-work
