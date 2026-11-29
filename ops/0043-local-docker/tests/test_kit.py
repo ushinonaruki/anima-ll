@@ -178,34 +178,46 @@ G = 1024 ** 3
 TH = {"effective_ram_gib_min": 16, "ram_plus_swap_gib_min": 30, "disk_free_gib_min_work": 0, "disk_free_gib_min_out": 0}
 
 
-def fake_root(tmp_path, *, version="v2", path="/docker/abc", levels=None, mem_total=24 * G, avail=22 * G, swap=8 * G):
+def fake_root(tmp_path, *, version="v2", path="/docker/abc", levels=None, mem_total=24 * G, avail=22 * G, swap=8 * G,
+              host_view=True, own_mount=True, host_dev="0:26"):
+    """作業用の /proc・/sys。own_mount：コンテナの /sys/fs/cgroup（自分の階層を根として mount）、host_view：/host-cgroup（根 "/"）。"""
     root = tmp_path / "root"
     (root / "proc/self").mkdir(parents=True)
     (root / "proc/meminfo").write_text(f"MemTotal: {mem_total // 1024} kB\nMemAvailable: {avail // 1024} kB\n"
                                        f"SwapTotal: {swap // 1024} kB\nSwapFree: {swap // 1024} kB\n")
     if version == "v2":
-        (root / "proc/self/mountinfo").write_text("30 25 0:26 / /sys/fs/cgroup rw - cgroup2 cgroup2 rw\n")
+        sub, fs, opts = "", "cgroup2 cgroup2 rw", "cgroup2"
         (root / "proc/self/cgroup").write_text(f"0::{path}\n")
-        base = root / "sys/fs/cgroup"
-        base.mkdir(parents=True)
-        (base / "cgroup.controllers").write_text("memory")
         default = {"memory.max": "max", "memory.high": "max", "memory.current": str(1 * G),
                    "memory.swap.max": "max", "memory.swap.current": "0"}
     else:
-        (root / "proc/self/mountinfo").write_text("30 25 0:26 / /sys/fs/cgroup/memory rw - cgroup cgroup rw,memory\n")
-        (root / "proc/self/cgroup").write_text(f"4:memory:{path}\n")
-        base = root / "sys/fs/cgroup/memory"
-        base.mkdir(parents=True)
+        sub, fs = "memory", "cgroup cgroup rw,memory"
+        (root / "proc/self/cgroup").write_text(f"5:memory:{path}\n0::{path}\n")
         default = {"memory.limit_in_bytes": "9223372036854771712", "memory.usage_in_bytes": str(1 * G),
                    "memory.memsw.limit_in_bytes": "9223372036854771712", "memory.memsw.usage_in_bytes": str(1 * G)}
+    host = root / "host-cgroup" / sub if sub else root / "host-cgroup"
+    own = root / "sys/fs/cgroup" / sub if sub else root / "sys/fs/cgroup"
+    mi = []
+    if own_mount:
+        mi.append(f"30 25 0:26 {path} /sys/fs/cgroup{'/' + sub if sub else ''} ro - {fs}")
+    if host_view:
+        mi.append(f"40 35 {host_dev} / /host-cgroup{'/' + sub if sub else ''} ro - {fs}")
+    (root / "proc/self/mountinfo").write_text("\n".join(mi) + "\n")
     parts = [x for x in path.split("/") if x]
-    for i in range(1, len(parts) + 1):
-        d = base.joinpath(*parts[:i])
-        d.mkdir(parents=True, exist_ok=True)
+    for i in range(0, len(parts) + 1):
         values = dict(default) | ((levels or {}).get(i, {}))
-        for k, v in values.items():
-            if v is not None:
-                (d / k).write_text(v + "\n")
+        if version == "v2" and i == 0:
+            values = {}
+        dirs = []
+        if host_view:
+            dirs.append(host.joinpath(*parts[:i]))
+        if own_mount and i == len(parts):
+            dirs.append(own)
+        for d in dirs:
+            d.mkdir(parents=True, exist_ok=True)
+            for k, v in values.items():
+                if v is not None:
+                    (d / k).write_text(v + "\n")
     return root
 
 
@@ -217,6 +229,7 @@ def assess(root, need=1):
 def test_resources_v2_unlimited_levels_use_meminfo(tmp_path):
     r = assess(fake_root(tmp_path))
     assert r["passed"] and r["effective"]["ram_gib"] == 24 and r["effective"]["ram_plus_swap_gib"] == 32
+    assert [lv["path"] for lv in r["cgroup"]["levels"]] == ["/", "/docker", "/docker/abc"]
 
 
 def test_resources_v2_limit_on_an_ancestor_is_found(tmp_path):
@@ -232,6 +245,16 @@ def test_resources_v2_headroom_uses_current_usage(tmp_path):
 def test_resources_missing_file_is_unknown_not_unlimited(tmp_path):
     r = assess(fake_root(tmp_path, levels={2: {"memory.swap.max": None}}))
     assert not r["passed"] and "unknown" in r
+
+
+def test_resources_ancestors_hidden_by_the_mount_root_are_unknown(tmp_path):
+    r = assess(fake_root(tmp_path, version="v1", host_view=False))     # 実機の Docker の cgroup v1、/host-cgroup なし
+    assert not r["passed"] and "読める mount がない" in r["unknown"]
+
+
+def test_resources_a_host_view_of_another_hierarchy_is_unknown(tmp_path):
+    r = assess(fake_root(tmp_path, version="v1", host_dev="0:99"))
+    assert not r["passed"] and "異なる階層" in r["unknown"]
 
 
 def test_resources_missing_level_is_unknown(tmp_path):
@@ -256,3 +279,20 @@ def test_resources_missing_meminfo_key_is_unknown(tmp_path):
     root = fake_root(tmp_path)
     (root / "proc/meminfo").write_text("MemTotal: 1 kB\n")
     assert "unknown" in assess(root)
+
+
+def test_resources_the_real_pc_layout_2026_11_29(tmp_path):
+    """個人 PC の Docker Desktop（cgroup v1、/docker/<id>、全階層が上限なし）の診断の値（out/diag/cgroup_20261129T070534Z.txt）。"""
+    cid = "/docker/0aaf07ac26529e49a2771602e4652ac0c9271febe9cf910362e118812ae8444d"
+    unl = "9223372036854771712"
+    root = fake_root(tmp_path, version="v1", path=cid, mem_total=24613208 * 1024, avail=23609260 * 1024, swap=8388608 * 1024,
+                     host_dev="0:71", levels={0: {"memory.usage_in_bytes": "2999898112", "memory.memsw.usage_in_bytes": "2999894016"},
+                                             1: {"memory.usage_in_bytes": "1828552704", "memory.memsw.usage_in_bytes": "1828847616"},
+                                             2: {"memory.limit_in_bytes": unl, "memory.usage_in_bytes": "4767744",
+                                                 "memory.memsw.limit_in_bytes": unl, "memory.memsw.usage_in_bytes": "4796416"}})
+    mi = (root / "proc/self/mountinfo").read_text().replace("0:26", "0:71")
+    (root / "proc/self/mountinfo").write_text(mi)
+    r = assess(root, need=16)
+    assert r["passed"], r
+    assert r["effective"]["ram_gib"] == 23.47 and r["effective"]["ram_plus_swap_gib"] == 31.47
+    assert [lv["via"] for lv in r["cgroup"]["levels"]] == ["/host-cgroup/memory"] * 3

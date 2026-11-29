@@ -185,18 +185,21 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\windows\run.ps1 -Step expo
   - `kit/`
 - anima-ll は pip で入れません。`PYTHONPATH=/work/repo/src` で checkout から読みます。
 - ネットワーク：`checkout` だけが bridge で、ほかはすべて `network_mode: none` です。`in` をつなぐのは `import` だけです。
-- `mem_limit` は付けません。`cgroup: host` は、cgroup の全階層を読むためだけに使います。
+- `mem_limit` は付けません。`cgroup: host` と、読み取り専用の `/sys/fs/cgroup:/host-cgroup:ro` は、cgroup の全階層を読むためだけに使います。
+  - 個人 PC の Docker Desktop は cgroup v1 で、コンテナの `/sys/fs/cgroup/memory` は自分の階層（`/docker/<id>`）を根として mount されます。そのため、祖先（根・`/docker`）は `/host-cgroup/memory` から読みます（2026-11-29 の実機の診断）。
+- イメージを作るのは `check-env` の `build` だけです。ほかのサービスは、同じイメージを使います。
 
 ### 資源の確認（`kit/resources.py`）
 
 - 読むもの：
   - `/proc/meminfo` の MemTotal・MemAvailable・SwapTotal・SwapFree
-  - `/proc/self/mountinfo` の cgroup の mount
+  - `/proc/self/mountinfo` の cgroup の mount と、その mount の根（どの階層を mount したか）・dev
   - `/proc/self/cgroup` の道筋の、根から自分までのすべての階層
     - v2：`memory.max`・`memory.high`・`memory.current`・`memory.swap.max`・`memory.swap.current`
     - v1：`memory.limit_in_bytes`・`memory.usage_in_bytes`・`memory.memsw.*`
   - `/work`・`/out` の空き
-- 根より下の階層の欠け、読めないファイル、祖先が見えない名前空間は、「上限なし」と読まずに確認できないとし、ng で止めます。
+- 各階層は、それを含む mount（同じ dev）から読みます。どの mount からも読めない階層、欠けたファイル、読めないファイル、祖先が見えない名前空間は、「上限なし」と読まずに確認できないとし、ng で止めます。
+- 自分の階層は、コンテナの mount と `/host-cgroup` の両方から読み、上限が同じことを確かめます。
 - 計算のしかた：
   - 実効 RAM ＝ min(MemTotal, 各階層の有限の上限)
   - 今の余裕 ＝ min(MemAvailable, 各階層の上限 − 使用量)
@@ -305,7 +308,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\windows\run.ps1 -Step expo
 
 **確かめたこと**（Claude の Linux 環境。Docker の daemon はありません）：
 
-- `tests/test_kit.py`（22 件）が通りました。ダミーの解析・検算で確かめたのは次の場合です。
+- `tests/test_kit.py`（25 件）が通りました。ダミーの解析・検算で確かめたのは次の場合です。
   - 一度だけの起動
   - 同時の起動の拒否
   - 資源が ng のときに印を書かないこと
@@ -315,7 +318,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\windows\run.ps1 -Step expo
   - 検算の GO 番号が違うときの拒否
   - 解析が失敗した後・valid が false のとき・report が変わったときの検算の拒否
   - 検算が一度だけ動くこと
-  - あわせて、作業用のフォルダに作った /proc・/sys で、資源の確認を確かめました（v2・v1・欠けた階層・読めないファイル・根だけの名前空間・祖先の上限・使用量）。
+  - あわせて、作業用のフォルダに作った /proc・/sys で、資源の確認を確かめました（v2・v1・欠けた階層・読めないファイル・根だけの名前空間・祖先の上限・使用量・mount の根で祖先が隠れる場合・別の dev・個人 PC の実際の配置）。
 - 作業用のフォルダで、ピン留めした依存の venv と PID 名前空間を使い、次を動かしました。
   - `checkout`・`import`：609 ファイル、601/601
   - `preflight`：24 項目すべて ok
@@ -325,8 +328,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\windows\run.ps1 -Step expo
 - そのために作業用のフォルダに展開した原記録の写しは、試験の後に消しました。本番の解析・検算は起動していません。
 - `docker compose config` で、構文と、サービスごとのネットワーク・マウントを確かめました。
 
+**個人 PC で確かめたこと**（2026-11-29、手順 0〜4 と `checkout`）：
+
+- アーカイブの SHA-256 が一致しました。`.wslconfig` はもともとなく、`[wsl2]` の `memory=24GB`・`swap=8GB` の 1 組だけになりました。Docker のメモリーは 23.47 GiB です。
+- イメージのビルドが通り、`checkout`（HEAD・tree・clean）も ok でした。ビルドの文脈は 73.59 kB で、`in`（42 MB）などは入っていません（`.dockerignore` が効いている）。
+- 最初の版の `check-env` は、祖先の階層が見えないことで ng になりました。読むだけの診断で、mount の根と、全階層が上限なしであることを確かめ、この版で直しました。
+
 **確かめていないこと**：
 
-- イメージのビルドとコンテナの中での実行（`.dockerignore` の効き目を含む）
+- この版のイメージでの `check-env` 以降の実行
 - PowerShell のスクリプト：この環境では実行できません。構文の確認のために PowerShell を取り寄せましたが、取り寄せたものを実行することは権限の決まりで止められました。
 - 個人 PC で実際に使えるメモリー

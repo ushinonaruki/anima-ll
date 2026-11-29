@@ -1,8 +1,11 @@
 """コンテナの中から見た、メモリー・swap・ディスクの上限と今の余裕の確認。不足・確認できないときは、ng として止める。
 
 - /proc/meminfo の MemTotal・MemAvailable・SwapTotal・SwapFree（どれか欠ければ確認できない）
-- cgroup：/proc/self/mountinfo で cgroup の mount を確かめ、/proc/self/cgroup の道筋を根から自分まで、すべての階層で読む。
-  根より下の階層の欠け・読めないファイルは「上限なし」と読まず、確認できないとする。名前空間で祖先が見えないときも同じ。
+- cgroup：/proc/self/mountinfo で cgroup の mount と、その mount の根（どの階層を mount したか）を確かめ、
+  /proc/self/cgroup の道筋を根から自分まで、すべての階層を、それを含む mount から読む。Docker の cgroup v1 では、
+  コンテナの /sys/fs/cgroup/memory は自分の階層を根として mount されるので、祖先は compose の
+  /sys/fs/cgroup:/host-cgroup:ro（根が "/"、同じ dev）から読む。どの mount からも読めない階層・欠けたファイル・
+  読めないファイルは「上限なし」と読まず、確認できないとする。名前空間で祖先が見えないときも同じ。
   v2：memory.max・memory.high・memory.current・memory.swap.max・memory.swap.current
   v1：memory.limit_in_bytes・memory.usage_in_bytes・memory.memsw.limit_in_bytes・memory.memsw.usage_in_bytes
 - 実効 RAM ＝ min(MemTotal, 各階層の有限の上限)、今の RAM の余裕 ＝ min(MemAvailable, 各階層の上限 − 使用量)
@@ -62,8 +65,8 @@ def meminfo(root: Path) -> dict[str, int]:
     return out
 
 
-def _mounts(root: Path) -> list[tuple[str, str, str]]:
-    """(mount point, fstype, super options) の一覧。"""
+def _mounts(root: Path) -> list[dict]:
+    """mountinfo の各行：dev（major:minor）・root（mount した階層）・mount point・fstype・super options。"""
     text = _read(root / "proc/self/mountinfo")
     if text is None:
         raise Unknown("/proc/self/mountinfo を読めない")
@@ -72,48 +75,73 @@ def _mounts(root: Path) -> list[tuple[str, str, str]]:
         left, _, right = line.partition(" - ")
         fields, rfields = left.split(), right.split()
         if len(fields) >= 5 and len(rfields) >= 3:
-            out.append((fields[4], rfields[0], rfields[2]))
+            out.append({"dev": fields[2], "root": fields[3], "mount_point": fields[4], "fstype": rfields[0],
+                        "options": rfields[2]})
     return out
 
 
+def _covers(mount_root: str, level: str) -> bool:
+    return mount_root == "/" or level == mount_root or level.startswith(mount_root.rstrip("/") + "/")
+
+
 def cgroup(root: Path) -> dict:
+    """mountinfo の mount の根（4 番目の欄）を使い、cgroup の道筋の根から自分までの各階層を、それを含む mount から読む。
+    コンテナの中の /sys/fs/cgroup は、自分の階層を根として mount されることがある（Docker の cgroup v1）。そのときは
+    祖先を読める mount（compose の /sys/fs/cgroup:/host-cgroup:ro、根が "/"）が要る。同じ階層の mount（同じ dev）だけを使う。"""
     text = _read(root / "proc/self/cgroup")
     if text is None:
         raise Unknown("/proc/self/cgroup を読めない")
     lines = [ln.split(":", 2) for ln in text.splitlines() if ln.strip()]
     mounts = _mounts(root)
-    v2 = [p for (p, fs, _) in mounts if fs == "cgroup2"]
-    v1 = [p for (p, fs, opts) in mounts if fs == "cgroup" and "memory" in opts.split(",")]
+    v1 = [m for m in mounts if m["fstype"] == "cgroup" and "memory" in m["options"].split(",")]
+    v2 = [m for m in mounts if m["fstype"] == "cgroup2"]
     mem_v1 = [ln for ln in lines if len(ln) == 3 and "memory" in ln[1].split(",")]
     unified = [ln for ln in lines if len(ln) == 3 and ln[0] == "0" and ln[1] == ""]
     if mem_v1 and v1:
-        kind, base, path, names = "v1", root / v1[0].lstrip("/"), mem_v1[0][2], V1_FILES
+        kind, cands, path, names = "v1", v1, mem_v1[0][2], V1_FILES
     elif unified and v2:
-        kind, base, path, names = "v2", root / v2[0].lstrip("/"), unified[0][2], V2_FILES
+        kind, cands, path, names = "v2", v2, unified[0][2], V2_FILES
     else:
         raise Unknown("メモリーの cgroup の mount と道筋が見つからない")
+    if len({m["dev"] for m in cands}) != 1:
+        raise Unknown("メモリーの cgroup として、異なる階層（dev）が mount されている")
     parts = [x for x in path.split("/") if x]
     if not parts:
         raise Unknown("cgroup の道筋が根だけ（名前空間で祖先が見えない。compose の cgroup: host を確かめる）")
     levels = []
     for i in range(len(parts) + 1):
-        d = base.joinpath(*parts[:i])
-        level = {"path": "/" + "/".join(parts[:i]), "exists": d.is_dir()}
-        if i == 0:
-            levels.append(level)                        # 根の階層は上限のファイルを持たない（v2）。持つなら読む
-            for n in names:
+        lpath = "/" + "/".join(parts[:i])
+        covering = sorted((m for m in cands if _covers(m["root"], lpath)), key=lambda m: len(m["root"]))
+        if not covering:
+            raise Unknown(f"cgroup の階層 {lpath} を読める mount がない（祖先が見えない。compose の /sys/fs/cgroup の"
+                          "読み取り専用の mount を確かめる）")
+        m = covering[0]
+        rel = lpath[len(m["root"].rstrip("/")):].strip("/") if m["root"] != "/" else lpath.strip("/")
+        d = root / m["mount_point"].lstrip("/") / rel if rel else root / m["mount_point"].lstrip("/")
+        level = {"path": lpath, "via": m["mount_point"], "mount_root": m["root"]}
+        if not d.is_dir():
+            raise Unknown(f"cgroup の階層 {lpath} がない（{m['mount_point']} の下）")
+        if i == 0 and kind == "v2":
+            for n in names:                                  # v2 の根は上限のファイルを持たない。持つなら読む
                 if (d / n).exists():
                     level[n] = _read(d / n)
+            levels.append(level)
             continue
-        if not d.is_dir():
-            raise Unknown(f"cgroup の階層 {level['path']} がない")
         for n in names:
             level[n] = _read(d / n)
             if level[n] is None:
-                raise Unknown(f"cgroup の階層 {level['path']} の {n} を読めない")
+                raise Unknown(f"cgroup の階層 {lpath} の {n} を読めない")
         levels.append(level)
+    own = [m for m in cands if m["root"] == path]
+    for m in own:                                            # 自分の階層を二つの見え方で読み、上限が同じことを確かめる
+        lim = "memory.limit_in_bytes" if kind == "v1" else "memory.max"
+        other = _read(root / m["mount_point"].lstrip("/") / lim)
+        if other is None or other.strip() != (levels[-1].get(lim) or "").strip():
+            raise Unknown(f"自分の階層の {lim} が、mount の見え方によって違う")
     ram_limits, ram_room, swap_limits, swap_room, both_limits, both_room = [], [], [], [], [], []
-    for lv in levels[1:] + ([levels[0]] if any(n in levels[0] for n in names) else []):
+    for lv in levels:
+        if not any(n in lv for n in names):                  # v2 の根（上限のファイルがない）
+            continue
         if kind == "v2":
             cur = _num(lv.get("memory.current"), "memory.current")
             for n in ("memory.max", "memory.high"):
@@ -136,6 +164,7 @@ def cgroup(root: Path) -> dict:
                 both_room.append(sw - (swcur or 0))
     pick = lambda xs: min(xs) if xs else None
     return {"kind": kind, "path": path, "levels": levels,
+            "mounts": [{k: m[k] for k in ("dev", "root", "mount_point")} for m in cands],
             "ram_limit": pick(ram_limits), "ram_room": pick(ram_room),
             "swap_limit": pick(swap_limits), "swap_room": pick(swap_room),
             "ram_plus_swap_limit": pick(both_limits), "ram_plus_swap_room": pick(both_room)}

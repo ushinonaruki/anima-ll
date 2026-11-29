@@ -11,11 +11,7 @@
 name: anima-0043-local
 
 x-kit: &kit
-  image: anima-0043-local:py3.13.18
-  build:
-    context: .
-    args:
-      BASE_IMAGE: ${BASE_IMAGE:?.env に BASE_IMAGE（digest 付き）がない。README の手順 4}
+  image: anima-0043-local:py3.13.18   # ビルドは check-env の build だけ（一度だけ作り、ほかのサービスは同じイメージを使う）
   pull_policy: never        # 手元でビルドしたイメージだけを使う（Docker Hub に取りに行かない）
   network_mode: none        # 外へは何も送らない
   cgroup: host              # cgroup の全階層の上限と使用量を、コンテナの中から読めるようにする（資源は変えない）
@@ -26,11 +22,17 @@ x-kit: &kit
   volumes:
     - work:/work
     - ./out:/out
+    - /sys/fs/cgroup:/host-cgroup:ro   # cgroup の祖先の階層を読むためだけ（読み取り専用。Docker の cgroup v1 では、
+                                       # コンテナの /sys/fs/cgroup は自分の階層だけを見せる）
   working_dir: /work/repo
 
 services:
   check-env:
     <<: *kit
+    build:
+      context: .
+      args:
+        BASE_IMAGE: ${BASE_IMAGE:?.env に BASE_IMAGE（digest 付き）がない。README の手順 4}
     working_dir: /work
     command: ["python", "/kit/env_report.py", "check"]
   checkout:
@@ -45,6 +47,7 @@ services:
       - work:/work
       - ./in:/in:ro
       - ./out:/out
+      - /sys/fs/cgroup:/host-cgroup:ro
     command: ["python", "/kit/setup.py", "import"]
   preflight:
     <<: *kit

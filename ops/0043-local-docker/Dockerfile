@@ -1,3 +1,4 @@
+# check=skip=InvalidDefaultArgInFrom
 # 実験 0043 の解析・独立の検算を、個人 PC のローカル Docker で動かすためのイメージ（固定 commit の checkout の外に置く）
 #
 #   BASE_IMAGE は .env で digest 付きの名前を渡す（windows\build.ps1 が docker pull の後に書く）
