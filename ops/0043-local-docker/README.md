@@ -339,6 +339,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\windows\run.ps1 -Step expo
 - 最初の版の `check-env` は、祖先の階層が見えないことで ng になりました。Docker Desktop は cgroup v1 で、コンテナの memory の mount の根が `/docker/<id>` でした。
 - 読むだけの診断（`out\diag\cgroup.sh`、`/sys/fs/cgroup` を読み取り専用で mount）で、根・`/docker`・`/docker/<id>` の 3 階層がすべて上限なしであることを確かめ、この版で直しました。この診断のコマンドは、ChatGPT に事前に示さずに実行しました（開示）。
 
+- 2026-11-29 の本番の GO の後、最初の `run.ps1 -Step analyze` は、解析を起動する前に止まりました。容量試験の合格の要約（日本語のキーを含む UTF-8 の JSON）を、Windows PowerShell 5.1 の `Get-Content` が既定の ANSI で読んだため、`ConvertFrom-Json` が失敗したためです。`docker compose run` には進まず、起動の印もありません。`lib.ps1` の読み込みに `-Encoding UTF8` を付けて直しました（`windows/` だけの変更。`/kit` の版とイメージは変わらない）。
+
 **確かめていないこと**：
 
 - この版のイメージでの `check-env` 以降の実行

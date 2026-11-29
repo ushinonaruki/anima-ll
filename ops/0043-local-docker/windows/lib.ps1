@@ -1,7 +1,7 @@
 # Shared helpers for the 0043 kit (Windows PowerShell 5.1 compatible, ASCII only). Dot-source: . "$PSScriptRoot\lib.ps1"
 $ErrorActionPreference = "Stop"
 $script:Kit = Split-Path -Parent $PSScriptRoot
-$script:Expected = Get-Content -Raw -Path (Join-Path $script:Kit "kit\expected.json") | ConvertFrom-Json
+$script:Expected = Get-Content -Raw -Encoding UTF8 -Path (Join-Path $script:Kit "kit\expected.json") | ConvertFrom-Json
 
 function Fail([string]$Message) {
     Write-Host ("NG: " + $Message)
@@ -101,7 +101,8 @@ function Get-WinState([string]$Stage) {
 function Get-LatestPassingSummary([hashtable]$DotEnv) {
     $best = $null
     foreach ($f in Get-ChildItem -Path (Join-Path $script:Kit "out\capacity") -Filter "capacity_summary.json" -Recurse -ErrorAction SilentlyContinue) {
-        $s = Get-Content -Raw -Path $f.FullName | ConvertFrom-Json
+        # The summary is UTF-8 without BOM (Japanese keys); Windows PowerShell 5.1 would read it as ANSI without -Encoding UTF8
+        $s = Get-Content -Raw -Encoding UTF8 -Path $f.FullName | ConvertFrom-Json
         if ($s.passed -eq $true -and $s.identity.kit_image_id -eq $DotEnv["KIT_IMAGE_ID"] -and $s.identity.base_image -eq $DotEnv["BASE_IMAGE"]) {
             if ($null -eq $best -or [string]$s.run_id -gt [string]$best.run_id) { $best = $s }
         }
