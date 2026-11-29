@@ -1,10 +1,13 @@
-"""固定 commit の clean checkout と、原記録のアーカイブの展開・照合（一度だけ。やり直しのときは照合だけを行う）。
+"""固定 commit の clean checkout（checkout）と、原記録のアーカイブの展開・照合（import）。二つは別のサービスで動かす。
 
-1. /work/repo に固定 commit（expected.json の measurement_commit）だけを取り寄せ、HEAD・tree・未追跡を含めた clean を確かめる
-2. /in のアーカイブの SHA-256 を expected.json と照らし、/work/staging に展開する（通常のファイル・フォルダ以外は拒む）
-3. 同梱の一覧（PACKAGE.json）の全ファイルと、manifest（SHA-256 を expected.json と照合）の 601 件・run.lock を照らす
-4. 原記録を checkout の直下の data/experiments/0043 に移し、もう一度 601/601 を照らす。ほかは /work/package に置く
-アーカイブそのもの（/in）は読み取り専用で、手を付けない。現象の値は解凍しても表示しない。
+  checkout（ネットワークあり。/in はつながない）
+    /work/repo に固定 commit（expected.json の measurement_commit）だけを取り寄せ、HEAD・tree・未追跡を含めた clean を確かめる
+  import（ネットワークなし。/in を読み取り専用でつなぐ）
+    1. checkout の HEAD・tree・clean を確かめ直す
+    2. /in のアーカイブの SHA-256 を expected.json と照らし、/work/staging に展開する（通常のファイル・フォルダ以外は拒む）
+    3. 同梱の一覧（PACKAGE.json）の全ファイルと、manifest（SHA-256 を expected.json と照合）の 601 件・run.lock を照らす
+    4. 原記録を checkout の直下の data/experiments/0043 に移し、もう一度 601/601 を照らす。ほかは /work/package に置く
+やり直したときは、照合だけを行う。アーカイブそのもの（/in）には手を付けない。現象の値は表示しない。
 """
 from __future__ import annotations
 
@@ -96,13 +99,21 @@ def import_records(checks: dict, record: dict) -> None:
 
 
 def main() -> int:
-    checks, record = {}, {"expected": {k: EXPECTED[k] for k in ("measurement_commit", "tree", "archive_sha256",
-                                                                 "manifest_sha256")}}
-    checkout(checks)
-    if all(checks.values()):
-        import_records(checks, record)
-        checks["展開の後も作業ツリーが clean（data は Git の管理外）"] = git("status", "--porcelain", "--untracked-files=all") == ""
-    return finish("setup", checks, record, OUT / "setup")
+    step = sys.argv[1] if len(sys.argv) > 1 else ""
+    if step not in ("checkout", "import"):
+        raise SystemExit("使い方：setup.py checkout か setup.py import")
+    checks, record = {}, {"step": step, "expected": {k: EXPECTED[k] for k in ("measurement_commit", "tree", "archive_sha256",
+                                                                               "manifest_sha256")}}
+    if step == "checkout":
+        checkout(checks)
+    else:
+        if not (REPO / ".git").exists():
+            raise SystemExit("checkout がまだない（先に checkout のサービスを動かす）")
+        checkout(checks)                                             # 取り寄せ済みなので、ここでは照合だけ（ネットワークなし）
+        if all(checks.values()):
+            import_records(checks, record)
+            checks["展開の後も作業ツリーが clean（data は Git の管理外）"] = git("status", "--porcelain", "--untracked-files=all") == ""
+    return finish(f"setup_{step}", checks, record, OUT / "setup")
 
 
 if __name__ == "__main__":

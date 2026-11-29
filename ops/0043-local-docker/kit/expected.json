@@ -11,15 +11,52 @@
  "manifest_sha256": "1f9b21e438b77d48eb280839eb32fd7386b7566ab5373b8a308933eabf462211",
  "record_count": 601,
  "individuals": 200,
- "synthetic_seeds": [36301, 36399],
+ "synthetic_seeds": [
+  36301,
+  36399
+ ],
  "python": "3.13.18",
- "packages": {"PyYAML": "6.0.3", "httpx": "0.28.1", "httpcore": "1.0.9", "h11": "0.16.0", "anyio": "4.15.1",
-              "sniffio": "1.3.1", "idna": "3.20", "certifi": "2026.10.18", "click": "8.5.0", "Pygments": "2.21.0"},
+ "packages": {
+  "PyYAML": "6.0.3",
+  "httpx": "0.28.1",
+  "httpcore": "1.0.9",
+  "h11": "0.16.0",
+  "anyio": "4.15.1",
+  "sniffio": "1.3.1",
+  "idna": "3.20",
+  "certifi": "2026.10.18",
+  "click": "8.5.0",
+  "Pygments": "2.21.0"
+ },
  "yaml_with_libyaml": true,
  "protocol_file_sha256": "aad8053fd56e7b69e3cb6fef2c325514800ea4dccc1033125259aaff826cfcad",
  "protocol_json_sha256": "ccb945bf6535eceec1de09dffe81022260898dbb4826fbccc0fb3de8c4205e0d",
  "gate_sha256": "e612efc5e6b084e1712520de64a877e0dd477d737b88695252f4cc234a64e1cb",
  "contract_test_files": 7,
  "recheck_json": "recheck-0043.json",
- "thresholds": {"effective_ram_gib_min": 16, "ram_plus_swap_gib_min": 30, "margin_factor": 2, "hold_factor": 2}
+ "thresholds": {
+  "effective_ram_gib_min": 16,
+  "ram_plus_swap_gib_min": 30,
+  "margin_factor": 2,
+  "hold_factor": 2,
+  "available_gib_min_capacity": 16,
+  "windows_free_gib_min_capacity": 16,
+  "disk_free_gib_min_work": 5,
+  "disk_free_gib_min_out": 1,
+  "structural_systems_max": 43,
+  "limit_drift_gib_max": 0.5
+ },
+ "o1_summary_prefix": "1750 passed in ",
+ "formal_raw_gzip_total_bytes": 69709842,
+ "constructs": {
+  "zero": {
+   "source1": "silent",
+   "source2": "silent"
+  },
+  "active": {
+   "cue": "easy",
+   "source1": "easy",
+   "source2": "easy"
+  }
+ }
 }

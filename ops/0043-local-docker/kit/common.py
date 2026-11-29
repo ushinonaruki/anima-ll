@@ -27,7 +27,34 @@ LAUNCH = WORK / "launch"                                    # 解析・検算を
 RESULTS = WORK / "results"                                  # 検算の JSON（出力先の外）
 CAPACITY = WORK / "capacity"                                # 合成の容量試験の記録（返送しない）
 EXP_DIR = Path("experiments") / EXPECTED["experiment_dir"]
+OUT_RUN = OUT / "run"                                       # 起動の印（外側）・終了コード・time の記録・標準出力／標準エラー
+OUT_CAP = OUT / "capacity"                                  # 容量試験の記録（試験ごとのフォルダ）
+DISKS = {"work": WORK, "out": OUT}
 GiB = 1024 ** 3
+
+
+def kit_sha256() -> str:
+    """このキットの版：/kit の全ファイル（__pycache__ を除く）の相対パスと SHA-256 の一覧の SHA-256。"""
+    lines = [f"{p.relative_to(KIT).as_posix()} {sha256_file(p)}" for p in sorted(KIT.rglob("*"))
+             if p.is_file() and "__pycache__" not in p.parts]
+    return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
+
+
+def identity() -> dict:
+    """容量試験の合格と本番の起動を結び付ける、キット・イメージ・設定の識別。"""
+    return {"kit_sha256": kit_sha256(), "base_image": os.environ.get("BASE_IMAGE"),
+            "kit_image_id": os.environ.get("KIT_IMAGE_ID"), "thresholds": EXPECTED["thresholds"]}
+
+
+def create_exclusive(path: Path, text: str) -> None:
+    """ファイルを排他的に作る（既にあれば FileExistsError）。書けなければ例外のまま上げる。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+    try:
+        os.write(fd, text.encode("utf-8"))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def now() -> str:

@@ -1,0 +1,5 @@
+# ビルドの文脈に入れるのは Dockerfile と kit/ だけ（in・out・transfer の原記録や記録、tests、README は入れない）
+*
+!Dockerfile
+!kit
+**/__pycache__
