@@ -1,4 +1,4 @@
-# Back up %UserProfile%\.wslconfig once, then set memory=24GB and swap=8GB in its single [wsl2] section (other lines are kept).
+# Back up %UserProfile%\.wslconfig (only when no earlier backup mark exists), then set memory=24GB and swap=8GB in its single [wsl2] section (other lines are kept).
 # Stops without changing anything if the file is ambiguous (several [wsl2] sections or repeated keys) or disk space is short.
 # Takes effect only after: quit Docker Desktop, run "wsl --shutdown", start Docker Desktop again.
 param([string]$Memory = "24GB", [string]$Swap = "8GB")
@@ -13,19 +13,20 @@ if ($sum.wsl2_sections -gt 1) { Fail ".wslconfig has more than one [wsl2] sectio
 foreach ($k in @("memory", "swap")) { if (@($sum[$k]).Count -gt 1) { Fail (".wslconfig repeats " + $k + " in [wsl2]; fix it by hand first") } }
 $tempFree = [math]::Round((Get-Item $env:TEMP).PSDrive.Free / 1GB, 2)
 if ($tempFree -lt 13) { Fail ("free disk on the TEMP drive is " + $tempFree + " GB; need at least 13 GB (8 GB swap file + margin)") }
-if (-not (Test-Path $backup) -and -not (Test-Path $none)) {
-    if (Test-Path $path) {
-        Copy-Item $path $backup
-        $h1 = (Get-FileHash $path -Algorithm SHA256).Hash; $h2 = (Get-FileHash $backup -Algorithm SHA256).Hash
-        if ($h1 -ne $h2) { Fail "the backup copy differs from .wslconfig" }
-        Set-Content -Encoding ASCII -Path (Join-Path $outDir "wslconfig_backup_sha256.txt") -Value $h1
-        Write-Host "Backed up the existing .wslconfig to .wslconfig.before-0043"
-    } else {
-        New-Item -ItemType File -Path $none | Out-Null
-        Set-Content -Encoding ASCII -Path (Join-Path $outDir "wslconfig_backup_sha256.txt") -Value "none"
-        Write-Host "There was no .wslconfig (recorded, so restore will remove the new one)"
-    }
-} else { Write-Host "A backup from an earlier run exists; it is kept as the original" }
+if ((Test-Path $backup) -or (Test-Path $none)) {
+    Fail "a backup mark from an earlier run exists (.wslconfig.before-0043 or -none); nothing was changed. Ask Claude to check it first"
+}
+if (Test-Path $path) {
+    Copy-Item $path $backup
+    $h1 = (Get-FileHash $path -Algorithm SHA256).Hash; $h2 = (Get-FileHash $backup -Algorithm SHA256).Hash
+    if ($h1 -ne $h2) { Fail "the backup copy differs from .wslconfig" }
+    Set-Content -Encoding ASCII -Path (Join-Path $outDir "wslconfig_backup_sha256.txt") -Value $h1
+    Write-Host "Backed up the existing .wslconfig to .wslconfig.before-0043"
+} else {
+    New-Item -ItemType File -Path $none | Out-Null
+    Set-Content -Encoding ASCII -Path (Join-Path $outDir "wslconfig_backup_sha256.txt") -Value "none"
+    Write-Host "There was no .wslconfig (recorded, so restore will remove the new one)"
+}
 $lines = @(); if (Test-Path $path) { $lines = @(Get-Content $path) }
 $out = New-Object System.Collections.Generic.List[string]
 $inWsl2 = $false; $hasWsl2 = $false

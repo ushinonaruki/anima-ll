@@ -8,7 +8,8 @@
   読めないファイルは「上限なし」と読まず、確認できないとする。名前空間で祖先が見えないときも同じ。
   v2：memory.max・memory.high・memory.current・memory.swap.max・memory.swap.current
   v1：memory.limit_in_bytes・memory.usage_in_bytes・memory.memsw.limit_in_bytes・memory.memsw.usage_in_bytes
-- 実効 RAM ＝ min(MemTotal, 各階層の有限の上限)、今の RAM の余裕 ＝ min(MemAvailable, 各階層の上限 − 使用量)
+- 実効 RAM ＝ min(MemTotal, 各階層の有限の上限)、今の RAM の余裕 ＝ min(MemAvailable, 各階層の上限 − 使用量,
+  v1 の各階層の memsw の上限 − memsw の使用量)
 - swap ＝ min(SwapTotal, 各階層の swap の上限)、今の swap の余裕 ＝ min(SwapFree, 各階層の swap の上限 − 使用量)
 - /work・/out の空きディスク
 root を渡すのは試験のときだけ（/proc・/sys を作業用のフォルダに置いて確かめる）。
@@ -187,7 +188,7 @@ def assess(thresholds: dict, need_available_gib: float, disks: dict[str, Path], 
     except Unknown as e:
         return {"unknown": str(e), "checks": {"メモリー・cgroup・ディスクを確認できた": False}, "passed": False}
     ram = min(x for x in (mem["MemTotal"], cg["ram_limit"]) if x is not None)
-    room = min(x for x in (mem["MemAvailable"], cg["ram_room"]) if x is not None)
+    room = min(x for x in (mem["MemAvailable"], cg["ram_room"], cg["ram_plus_swap_room"]) if x is not None)   # v1 の memsw の余裕も RAM の余裕を縛る
     both = min(x for x in (mem["MemTotal"] + mem["SwapTotal"],
                            ram + min(x for x in (mem["SwapTotal"], cg["swap_limit"]) if x is not None),
                            cg["ram_plus_swap_limit"]) if x is not None)

@@ -296,3 +296,9 @@ def test_resources_the_real_pc_layout_2026_11_29(tmp_path):
     assert r["passed"], r
     assert r["effective"]["ram_gib"] == 23.47 and r["effective"]["ram_plus_swap_gib"] == 31.47
     assert [lv["via"] for lv in r["cgroup"]["levels"]] == ["/host-cgroup/memory"] * 3
+
+
+def test_resources_v1_memsw_headroom_also_limits_ram_headroom(tmp_path):
+    r = assess(fake_root(tmp_path, version="v1", path="/a/b",
+                         levels={1: {"memory.memsw.limit_in_bytes": str(10 * G), "memory.memsw.usage_in_bytes": str(8 * G)}}), need=4)
+    assert r["effective"]["available_gib"] == 2 and not r["passed"]

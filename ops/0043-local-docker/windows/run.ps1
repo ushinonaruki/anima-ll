@@ -5,12 +5,16 @@ param([Parameter(Mandatory = $true)]
       [string]$Step)
 . "$PSScriptRoot\lib.ps1"
 Set-Location $script:Kit
+Assert-NoEnvOverride
 $envv = Read-DotEnv
+$prep = @("check-env", "checkout", "import", "preflight", "capacity", "export-check")
+if ($Step -in $prep -and -not [string]::IsNullOrEmpty($envv["EXECUTION_GO"])) { Fail "EXECUTION_GO must stay empty before ChatGPT's explicit GO" }
 if (-not ($envv["BASE_IMAGE"] -match '^python:3\.13\.18-slim-trixie@sha256:[0-9a-f]{64}$')) { Fail ".env has no BASE_IMAGE (run windows\build.ps1)" }
 if (-not ($envv["KIT_IMAGE_ID"] -match '^sha256:[0-9a-f]{64}$')) { Fail ".env has no KIT_IMAGE_ID (run windows\build.ps1)" }
 $actual = ((Invoke-Native { docker image inspect anima-0043-local:py3.13.18 --format "{{.Id}}" } "docker image inspect") | Out-String).Trim()
 if ($actual -ne $envv["KIT_IMAGE_ID"]) { Fail "the kit image differs from KIT_IMAGE_ID in .env (rebuild with windows\build.ps1)" }
 $state = Get-WinState -Stage ("before-" + $Step)
+if ($state.docker_context -ne "desktop-linux" -or $state.docker.os -ne "Docker Desktop") { Fail ("Docker is not the local Docker Desktop Linux engine (context " + $state.docker_context + ")") }
 $th = $script:Expected.thresholds
 if ($Step -in @("capacity", "analyze", "recheck")) {
     if ($state.running_containers -ne 0) { Fail "other containers are running; stop them first" }

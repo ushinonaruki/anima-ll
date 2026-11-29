@@ -1,6 +1,7 @@
 # Pull the Python 3.13.18 base image, pin its digest in .env, build the kit image, write its ID to .env, record both.
 . "$PSScriptRoot\lib.ps1"
 Set-Location $script:Kit
+Assert-NoEnvOverride
 $base = "python:3.13.18-slim-trixie"
 $old = $ErrorActionPreference; $ErrorActionPreference = "Continue"
 try { docker pull $base; $code = $LASTEXITCODE } finally { $ErrorActionPreference = $old }

@@ -46,6 +46,20 @@ function Get-WslConfigSummary {
     return $r
 }
 
+function Get-EnvOverrides {
+    # Shell variables of these names would override .env for docker compose; they must not be set.
+    $r = [ordered]@{}
+    foreach ($n in @("BASE_IMAGE", "KIT_IMAGE_ID", "EXECUTION_GO")) {
+        $r[$n] = -not [string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable($n))
+    }
+    return $r
+}
+
+function Assert-NoEnvOverride {
+    $o = Get-EnvOverrides
+    foreach ($k in $o.Keys) { if ($o[$k]) { Fail ("the environment variable " + $k + " is set and would override .env; remove it first") } }
+}
+
 function Get-WinState([string]$Stage) {
     # Numbers and limited keys only; written to out\windows\windows_<stage>_<utc>.json. Stops if Docker cannot be read.
     $os = Get-CimInstance Win32_OperatingSystem
@@ -55,6 +69,7 @@ function Get-WinState([string]$Stage) {
     $pf = @(Get-CimInstance Win32_PageFileUsage | ForEach-Object { [ordered]@{ allocated_mib = $_.AllocatedBaseSize; current_mib = $_.CurrentUsage; peak_mib = $_.PeakUsage } })
     $info = (Invoke-Native { docker info --format "{{json .}}" } "docker info") | Out-String | ConvertFrom-Json
     $running = @(Invoke-Native { docker ps -q } "docker ps") | Where-Object { $_ -and $_.Trim() }
+    $context = ((Invoke-Native { docker context show } "docker context show") | Out-String).Trim()
     $state = [ordered]@{
         stage = $Stage
         at_utc = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
@@ -70,6 +85,8 @@ function Get-WinState([string]$Stage) {
                              cgroup_version = $info.CgroupVersion; ncpu = $info.NCPU; mem_total_gib = [math]::Round($info.MemTotal / 1GB, 2);
                              swap_limit = $info.SwapLimit }
         running_containers = @($running).Count
+        docker_context = $context
+        env_overrides = Get-EnvOverrides
     }
     $outDir = Join-Path $script:Kit "out\windows"
     New-Item -ItemType Directory -Force -Path $outDir | Out-Null

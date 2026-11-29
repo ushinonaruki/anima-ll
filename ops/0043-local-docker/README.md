@@ -53,7 +53,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\windows\record.ps1 -Stage 
 
 `set-wslconfig.ps1` がすること：
 
-- 今の `.wslconfig` を、一度だけ `.wslconfig.before-0043` に残します。SHA-256 は `out\windows\` に記録します。ファイルがなかった場合は、なかったことを記録します。
+- 今の `.wslconfig` を `.wslconfig.before-0043` に残します。SHA-256 は `out\windows\` に記録します。ファイルがなかった場合は、なかったことを記録します。
+- 前の実行のバックアップの印（`.wslconfig.before-0043` か `-none`）が既にあるときは、何も変えずに止まります。
 - 次のときは、何も変えずに止まります。
   - `[wsl2]` が 2 つ以上ある。
   - `memory`・`swap` の行が重なっている。
@@ -108,15 +109,18 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\windows\run.ps1 -Step expo
 | `capacity` | 合成の記録だけで、全件相当の容量試験をする（ほかのアプリを閉じておく） | 20〜30 分 |
 | `export-check` | 記録の一覧を作る | すぐ |
 
+- `checkout` は、`import` の前に一度だけ実行します。原記録を入れた後のボリュームで、ネットワークを使う `checkout` をもう一度動かさないでください。
+
 `run.ps1` は、毎回次のことをします。
 
-1. Windows 側の状態を記録します。
-2. `.env` のイメージの番号と、実際のイメージを照らします。
-3. `capacity` の前には、さらに次を確かめます。
+1. `BASE_IMAGE`・`KIT_IMAGE_ID`・`EXECUTION_GO` という名前の環境変数がないことを確かめます（あると `.env` を上書きしてしまうため）。GO の前の段階では、`.env` の `EXECUTION_GO` が空であることも確かめます。
+2. Windows 側の状態を記録し、Docker の context が `desktop-linux`（本人の PC の Docker Desktop の Linux エンジン）であることを確かめます。
+3. `.env` のイメージの番号と、実際のイメージを照らします。
+4. `capacity` の前には、さらに次を確かめます。
    - ほかのコンテナがないこと。
    - Docker のメモリーが 16 GiB 以上あること。
    - Windows の空きメモリーが 16 GiB 以上あること。
-4. `docker compose run --rm <段階>` を実行します。失敗したら止まります。
+5. `docker compose run --rm <段階>` を実行します。失敗したら止まります。
 
 **ここで止めて、Claude に「手順 5 が終わった」と伝えてください。Claude が `out\` を読んで報告し、ChatGPT の実行 GO を待ちます。**
 
@@ -150,7 +154,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\windows\run.ps1 -Step expo
 
 2. Docker Desktop を終了し、`wsl --shutdown` を実行してから、Docker Desktop を起動します。
 
-`restore-wslconfig.ps1` は、元の `.wslconfig` を戻し、記録した SHA-256 と照らします。合わなければ、バックアップを残したまま止まります。`.wslconfig` がもともとなかった場合は、新しく作ったものを消します。
+`restore-wslconfig.ps1` は、戻す前にバックアップそのものを記録した SHA-256 と照らし、戻した後にもう一度照らします。記録がない・合わない・印がそろわないときは、何も変えずに止まります。`.wslconfig` がもともとなかった場合（記録が `none`）は、新しく作ったものを消します。
 
 - `transfer\` の 2 つの部分のファイルは、手順 5 の `import` が ok になった後なら消してかまいません。
 - ボリューム `anima-0043-work` とこのフォルダは、指示があるまで消さないでください。
@@ -332,7 +336,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\windows\run.ps1 -Step expo
 
 - アーカイブの SHA-256 が一致しました。`.wslconfig` はもともとなく、`[wsl2]` の `memory=24GB`・`swap=8GB` の 1 組だけになりました。Docker のメモリーは 23.47 GiB です。
 - イメージのビルドが通り、`checkout`（HEAD・tree・clean）も ok でした。ビルドの文脈は 73.59 kB で、`in`（42 MB）などは入っていません（`.dockerignore` が効いている）。
-- 最初の版の `check-env` は、祖先の階層が見えないことで ng になりました。読むだけの診断で、mount の根と、全階層が上限なしであることを確かめ、この版で直しました。
+- 最初の版の `check-env` は、祖先の階層が見えないことで ng になりました。Docker Desktop は cgroup v1 で、コンテナの memory の mount の根が `/docker/<id>` でした。
+- 読むだけの診断（`out\diag\cgroup.sh`、`/sys/fs/cgroup` を読み取り専用で mount）で、根・`/docker`・`/docker/<id>` の 3 階層がすべて上限なしであることを確かめ、この版で直しました。この診断のコマンドは、ChatGPT に事前に示さずに実行しました（開示）。
 
 **確かめていないこと**：
 
