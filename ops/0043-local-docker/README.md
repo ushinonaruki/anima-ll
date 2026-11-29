@@ -19,11 +19,18 @@
 
 ### 0. フォルダの準備
 
-1. OneDrive などで同期されないフォルダ（例：`C:\anima-0043`）に、このキットを置きます。
-2. その中に `in` と `out` のフォルダを作ります。
-3. 受け取った `anima-0043-records.tar.gz` を `in\` に置きます。
-4. PowerShell でこのフォルダに移ります。
-5. 次を実行し、表示された値が `425999863a8736c945815a472cdb369b3cc4cb5b81bfecfd524140a9b600b285` と同じかを確かめます。
+1. Claude が、PC との連携で `C:\work\claude\anima-ll\0043\` に次を置きます。
+   - このキット
+   - `in\anima-0043-records.tar.gz`（原記録のアーカイブ）
+   - 空の `out\`
+   - 連携の先は `C:\work\claude\anima-ll`（実験ごとに、その下にフォルダを作る）。OneDrive などで同期されない場所です。
+2. PowerShell でこのフォルダに移ります。
+
+   ```powershell
+   cd C:\work\claude\anima-ll\0043
+   ```
+
+3. 次を実行し、表示された値が `425999863a8736c945815a472cdb369b3cc4cb5b81bfecfd524140a9b600b285` と同じかを確かめます。
 
    ```powershell
    Get-FileHash .\in\anima-0043-records.tar.gz -Algorithm SHA256
