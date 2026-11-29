@@ -1,0 +1,12 @@
+{
+  "experiment": "0043",
+  "kind": "preregistered_test",
+  "mode": "formal",
+  "seed": 36034,
+  "status": "completed",
+  "finished_at": "2026-11-28T11:29:44.765692+00:00",
+  "raw_file_sha256": "f9bcc7b5692569e47f69fcfe83b7c71939159b370efd595bbe614d5100e4fb40",
+  "raw_file_bytes": 351622,
+  "measurement_commit_end": "adcb44d9c86ad54d60af22aaf0e118901eeb9745",
+  "seconds": 8.086833953857422
+}
