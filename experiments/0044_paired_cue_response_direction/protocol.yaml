@@ -1,0 +1,230 @@
+# 実験 0044 の実行条件と記録項目（事前登録の案 v0.1。ChatGPT のレビュー待ち・未確定。道具の実装の前に固定する）
+#
+# 案 (b)（docs/a3-static-review-and-n3-readiness.md §5.5・§6.1。#216 v0.2）。C0 を今の値に固定した条件つきの N3。
+# 0025・0027・0028 と同じ世界・経験 O・鏡 M・試行の中の並べ替え W_1〜W_19 の後、外からの入力のない区間（13501〜25500）の毎 Pulse に、
+# 本体の複製へ同じ手がかり（Receptor A の出来事 1 つ）を入れ、t0 + 2 の B・C の対にした直後の応答の回数 P_B・P_C と D^P = P_B - P_C を比べる（README §0〜§5）。
+# 向きは理論から固定する：O の P_B は W より多い。O の D^P は W より大きく、M の D^P は W より小さい（README §4.3）。
+# 一つの試しの応答の符号は構造から決まる（読み出しの整理 命題 3）が、判定の量は違う本体のあいだの順位で、構造からは決まらない（README §12 の A1）。
+# 違う履歴の本体のあいだの予測の向きは、単調性からは導けず、追加の仮定 H（README §0.7）のもとでの反証できる予想である。
+# この結果に頼る次の判断（D1〜D3）は README §0.6。
+#
+# この案の段階では、実装・契約テスト・smoke・本番の測定・seed の実行はしない（README の Status・§15）。
+# 確定の後は、測定の結果（本番・smoke・合成のどれでも）を見てからの事後の変更は禁止。変更が要る場合は理由と見たもの・使った seed を開示し、
+# 新しい版・新しい seed の範囲で行う。
+#
+# 種別：事前登録した検証。主の判定は C0 の家族に 4 つ（README §5）。家族の水準 0.05。補助はすべて記録で、主の不成立を救わない（README §7）。
+# 値はどれも、この実験の手順を決める足場で、AnIma-ll の脳の生物値ではない。新しく選んだ数値はない（README §12 の C1）。
+# seed の範囲と乱数の流れの名前は、0044 のために新しく決めた識別子で、判定のパラメータではない。
+
+experiment: "0044"
+kind: preregistered_test
+seeds: {first: 37001, last: 37020}            # 本番。20 個体を全件記録・全件報告する。以後どの実験にも使わない
+smoke_seeds: {first: 37201, last: 37206}      # 盲検の smoke。操作の確認だけ。判定の量は計算・表示・保存しない。現象に関する数値（発火の数・応答の回数・状態の値など）も見ない
+synthetic_seeds: {first: 37301, last: 37399}  # 合成の契約テスト専用。判定の量を表示しない
+
+brain:                                  # C0。新しい設計図は作らない
+  manifest: experiments/0012_passive_world/neuroarchitecture.yaml
+  dynamics_from: config/neuroarchitecture/minimal-v3.yaml
+  plastic_connections: six_s_to_s       # 可塑性 v1.1：w_max = alpha = 0.01、w0 = 0.005、振幅の比 0.01
+  sensory_units: [s1, s2, s3]
+  receptors: {receptor.x1: s1, receptor.x2: s2, receptor.x3: s3}
+  refractory_pulses: 0
+  learning_free_variant: none           # V1 は置かない（README §0.4）
+
+timeline:                               # Pulse（1 Pulse = 1 秒）
+  pulse_interval_seconds: 1.0
+  trials: {first: 1, every: 60, count: 200}
+  experience_end: "trials.first - 1 + trials.count * trials.every"                      # 12000
+  delay: "5 * adaptation_tau / pulse_interval_seconds"                                  # 1500（0027・0028 と同じ。新しく選んだ値ではない）
+  probe_window:                         # 主
+    first: "experience_end + delay + 1"                                                 # 13501
+    length: "trials.count * trials.every"                                               # 12000（0028 の主の区間と同じ）
+    last: "probe_window.first + probe_window.length - 1"                                # 25500
+    every: 1                            # 毎 Pulse に試す
+  readout_offset: 2                     # t0 + 2 だけを読む（README §4.2）
+  body_runs_to: "probe_window.last + readout_offset"                                    # 25502
+
+stimulus:                               # 0025・0027・0028 と同じ
+  b_offset: 2
+  c_offset: 30
+  counts: {A: 200, B: 200, C: 200}
+  role_assignment: "(seed - 1) mod 6"
+  role_orders:
+    - [receptor.x1, receptor.x2, receptor.x3]
+    - [receptor.x1, receptor.x3, receptor.x2]
+    - [receptor.x2, receptor.x1, receptor.x3]
+    - [receptor.x2, receptor.x3, receptor.x1]
+    - [receptor.x3, receptor.x1, receptor.x2]
+    - [receptor.x3, receptor.x2, receptor.x1]
+
+conditions:                             # 同じ seed（同じ出生時の状態）から 21 の本体
+  O: {schedule: ordered}                # 試行 k の 3 つの枠（t_k、t_k + b_offset、t_k + c_offset）に A・B・C。t_k = 1 + 60k
+  M: {schedule: mirrored}               # 同じ枠に A・C・B
+  within_trial_shuffles:                # 参照 W_1〜W_19（0028 と同じ作り方）
+    count: 19                           # K
+    schedule: shuffled_labels_within_each_trial
+    rng: "0044-within-trial-{i}:{seed}" # i = 1..19（C4）
+    procedure: "for each i, one random.Random(rng) stream; for k = 0 .. trials.count - 1 in order, shuffle the list [A, B, C] once with that stream and assign it to (t_k, t_k + b_offset, t_k + c_offset)"
+  input_after_experience: none          # 12001 以後、本体には外からの入力はない
+  twin: {of: O, probes: none, runs_to: body_runs_to}   # 操作の確認（試しの複製が本体を変えないこと）
+
+probe:                                  # 対にした試し（README §3.2）
+  source: "full state of body X at the end of pulse t0 - 1"
+  input: "exactly one Receptor A event at pulse t0; no other input"
+  run_until: "end of pulse t0 + 2"
+  plasticity_in_replica: as_runtime     # 可塑性あり（runtime のまま）
+  empty_side: body                      # 入力なしで進む本体そのもの（状態の十分性）
+  discard_after: readout_offset
+
+quantities:
+  per_probe:                            # X = O, M, W_i。A・B・C は役
+    r_B: "s_B^replica(t0 + 2) - s_B^body(t0 + 2)"           # 命題 3 により 0 または 1
+    r_C: "s_C^replica(t0 + 2) - s_C^body(t0 + 2)"
+  per_body:
+    P_B: "sum over t0 in probe_window of r_B(t0)"           # 0..12000
+    P_C: "sum over t0 in probe_window of r_C(t0)"
+    D_P: "P_B - P_C"
+  primary:
+    per_individual:
+      O_PB_above: "P_B(O) > max_i P_B(W_i)"                 # 厳密な不等号
+      O_above: "D_P(O) > max_i D_P(W_i)"
+      M_below: "D_P(M) < min_i D_P(W_i)"
+      O_and_M_split: "O_above and M_below"
+    across_individuals:
+      h_Ca: "count(O_PB_above)"
+      h_O: "count(O_above)"
+      h_M: "count(M_below)"
+      h_OM: "count(O_and_M_split)"
+  auxiliary:                            # 記録。判定に使わない（README §7）
+    per_body: [P_B, P_C, D_P, natural_spike_counts_A_B_C_in_13503_25502,
+               probes_with_body_A_firing_at_t0_plus_1, probes_with_replica_A_not_firing_at_t0_plus_1,
+               probes_with_body_B_firing_at_t0_plus_2, probes_with_body_C_firing_at_t0_plus_2,
+               silent_units_in_probe_window, weights_at_12000_13500_25502]
+    per_individual:
+      P_C_form_for_M: "P_C(M) > max_i P_C(W_i)"             # 判定しない
+      opposite_direction: ["P_B(O) < min_i P_B(W_i)", "D_P(O) < min_i D_P(W_i)", "D_P(M) > max_i D_P(W_i)"]
+      ranks: [rank_of_P_B_O_among_W, rank_of_D_P_O_among_W, rank_of_D_P_M_among_W]
+      weight_ranks: "ranks of w(A->B), w(A->C) of O and M among W at 12000, 13500, 25502 (descriptive only)"
+      frozen_per_judgment: true
+      evaluable_per_judgment: true
+      lag1_O_N_form_of_0028: "Delta_AB, D of 0028 §3.1 from body spikes in [13501, 25500], and the same four outside events (descriptive only; no judgment; no test of agreement)"
+    across_individuals:
+      counts_of_each_auxiliary_event: true
+      clopper_pearson_95_of_h_over_20: [h_Ca, h_O, h_M, h_OM]   # 判定に使わない。独立・同じ確率の二項モデルの前提に依る参考値
+  not_used: [effect_size_threshold, population_fraction_claims, ratios, normalizations, rates, per_spike_response,
+             readouts_after_t0_plus_2, R1_unpaired, R2_first_spike_shift, R3_count_window, combined_scores,
+             post_hoc_windows, post_hoc_offsets, probe_subsampling, two_sided_tests, comparison_with_earlier_experiments,
+             individual_eligibility_filters, selection_by_auxiliary_events, learning_free_family, state_or_weight_swaps]
+
+judgment:                               # README §5
+  family: {design: C0, alpha: 0.05}
+  alpha_split: {J_Ca_P: 0.016, J_O_P: 0.016, J_M_P: 0.016, J_OM_P: 0.002}   # 重みつきの Bonferroni（合計 0.05）。判定のあいだの従属に依らない（0028 と同じ）
+  J_Ca_P:
+    statistic: h_Ca
+    holds_if: "h_Ca >= 4"               # P(h >= 4) <= P(Bin(20, 1/20) >= 4) = 0.015902 <= 0.016。h >= 3 では 0.0755
+    null_hypothesis: "for every individual, P_B(O) is exchangeable with P_B(W_1..W_19)"
+    per_individual_null_probability_at_most: 0.05
+    direction: O_PB_above_only
+  J_O_P:
+    statistic: h_O
+    holds_if: "h_O >= 4"
+    null_hypothesis: "for every individual, D_P(O) is exchangeable with D_P(W_1..W_19)"
+    per_individual_null_probability_at_most: 0.05
+    direction: O_above_only             # 一方向。逆の向きの外れは「外にない」と同じに扱う
+  J_M_P:
+    statistic: h_M
+    holds_if: "h_M >= 4"
+    null_hypothesis: "for every individual, D_P(M) is exchangeable with D_P(W_1..W_19)"
+    per_individual_null_probability_at_most: 0.05
+    direction: M_below_only
+  J_OM_P:
+    statistic: h_OM
+    holds_if: "h_OM >= 2"               # P(h >= 2) <= P(Bin(20, 1/420) >= 2) = 0.00105 <= 0.002。h >= 1 では 0.0466
+    null_hypothesis: "for every individual, D_P(O), D_P(M), D_P(W_1..W_19) (21 values) are exchangeable"
+    per_individual_null_probability_at_most: "1/420"
+    direction: O_above_and_M_below
+  independence_assumption: "birth states and within-trial shuffle RNG streams are treated as independent across individuals (statistical model assumption; not implied by distinct seeds)"
+  holds_means: reject_null_at_alpha_under_assumptions   # 交換可能性の破れの数学的証明ではない
+  ties: strict_inequality_counts_ties_as_not_outside
+  frozen_individuals: count_as_not_outside              # 判定に使う値がすべて等しい個体。除外しない（A7）
+  not_identifiable:                     # README §5.4。向き・外れ・h を見ずに、凍結の有無だけで決まる
+    evaluable_individual: "values used by the judgment are not all equal"
+    judgment_not_identifiable_if: {J_Ca_P: "evaluable <= 3", J_O_P: "evaluable <= 3", J_M_P: "evaluable <= 3", J_OM_P: "evaluable <= 1"}
+    experiment_not_identifiable_if: all_four_judgments_not_identifiable
+  outcome_branches:                     # README §6。結果の後に変えない
+    invalid: "any mandatory check fails in any of the 20 individuals -> no judgment quantities computed or shown"
+    not_identifiable: "all four judgments not identifiable"
+    not_supported: "no judgment holds and at least one judgment is identifiable"
+    partially_supported: "J_Ca_P or J_O_P or J_M_P holds and J_OM_P does not"
+    supported: "J_OM_P holds"
+  on_any_invalid: experiment_invalid_no_judgment
+  scope: C0_current_values_paired_immediate_response_at_t0_plus_2_to_one_receptor_A_event_every_pulse_13501_25500_relative_to_within_trial_shuffle_reference_direction_fixed_by_theory
+  direction_basis: "Proposition A (idealized firing series) + proposition 3 and corollary 4.4a (same-state, one-pulse) + explicit assumption H (README §0.7); not derived from monotonicity across different natural histories; no results, realized weights or individual selection used"
+  content_claimed: "only whether the element that followed A at lag 2 (B in O, C in M) is reflected; not three-element order, not intervals"
+  not_judged: [memory_formation, meaning, anticipation, weight_carried_content, quantity_only_difference_excluded, firing_count_robustness_of_D_P,
+               P_C_form_for_M, three_element_order, intervals, learning_contribution, mechanism, AS2b_failure_location,
+               structural_impossibility, value_independence]
+
+records:                                # 全状態 = 3 Unit の activity・順応（と不応期の残り・発火の回数）、接続ごとの重みと 2 つの痕跡、
+                                        # 次の Pulse に届く駆動、Delta の数（丸めずに値のまま）
+  full_state_fields: [pulse, units, connections, drives, deltas]
+  full_state_values_not_digests: true
+  per_body: [birth_state, label_sequence, spikes_1_to_end, full_state_12000, full_state_13500, full_state_25502]
+  twin: [birth_state, spikes_1_to_end, full_state_25502]
+  per_probe: [t0, replica_s_A_t0_plus_1, replica_s_B_t0_plus_2, replica_s_C_t0_plus_2]   # 本体の発火は本体の全発火から読む
+  check_probes:
+    t0: "13501 + 300 * m for m = 0..39, and 25500"    # 300 = adaptation_tau / pulse_interval_seconds。操作の確認の密度で、判定に関わらない
+    replica_full_states_at_end_of: [t0 - 1, t0, t0 + 1, t0 + 2]
+    body_full_states_at_end_of: [t0 - 1, t0, t0 + 1, t0 + 2]
+  empty_side_replicas:
+    t0: [13501, 25500]
+    record: [spikes_to_t0_plus_2, full_state_each_pulse_to_t0_plus_2]
+
+checks:                                 # README §9。操作だけを確かめる（D1）
+  exact:
+    - stimulus_labels                   # O・M・W の札、試行の中の釣り合い、時刻の集合
+    - identical_birth_state_all_bodies_and_twin
+    - input_free_after_experience
+    - identical_before_label_divergence
+    - replica_input_exactly_one_receptor_A_event_at_t0
+    - proposition_3_all_probes          # s^replica(t0 + 2) >= s^body(t0 + 2) for B and C
+    - check_probes_replica_equals_body_through_t0_plus_1_for_B_and_C_and_weights_traces_at_t0
+    - empty_side_identity_at_first_and_last_probe
+    - twin_identity_to_25502
+    - P_counts_two_ways                 # 試しごとの差の和と、複製の発火の数 - 本体の発火の数
+    - no_clipping
+  numeric:
+    replay_weights_and_traces: {at: [12000, 13500, 25502], tolerance: 1.0e-12}
+    pair_sum: {at: [12000, 13500, 25502], tolerance: 1.0e-12}
+  not_checks: [judgment_quantities, spike_counts, silence, replica_A_not_firing_count]
+  revalidate_from_raw: true
+  invalid_individuals: report_all
+
+cost_estimate:                          # README §11。見込みで、判定の条件ではない。道具の段階で合成の seed から見直す
+  per_seed: {body_pulses: 535542, twin_pulses: 25502, probe_replicas: 252000, replica_pulses: 756000}
+  pulse_rate_reference: "0028: 1.071e6 pulses in about 53 s per seed"
+  replica_overhead_assumed_ms: [1, 11]  # 上限は 0023 の実行時間から Pulse の分を引いた値
+  twenty_seeds_two_workers_hours: [1, 8]
+  storage_mb_per_seed: [10, 20]          # 非圧縮の JSON の見込み
+
+execution:                              # 0023〜0033 の seed 単位の一度限りの実行の契約を継承（README §11）
+  experiment_id: "0044"
+  output_dir: data/experiments/0044
+  protocol_path: experiments/0044_paired_cue_response_direction/protocol.yaml
+  measurement_commit: required
+  analysis_commit_must_equal_measurement_commit: true
+  start_record: run_started.json
+  finish_record: run_finished.json
+  per_seed:
+    allowed: true
+    start_record: {exclusive_create: true, fields: [seed, measurement_commit, protocol_sha256, started_at]}
+    finish_record: {fields: [seed, status, finished_at, raw_file_sha256, raw_file_bytes]}
+    refuse_if_start_record_exists: true
+    aggregate_only_after: all_20_seeds_have_start_and_finish_with_matching_raw_hash
+    no_partial_judgment_quantities: true
+    no_replacement_seeds: true
+  rerun: refuse
+  end_commit_check: true
+  independent_recheck: "recheck.py without importing the tools or anima_ll; recompute P_B, P_C, D_P, outside events, h, frozen, evaluable counts and the arithmetic checks from raw"
+  on_failure: disclose_whole_experiment_invalid_or_incomplete_and_new_preregistration_with_new_seed_range
+  approvals_required_before: {tools: ChatGPT_review, smoke: ChatGPT_GO, production: ChatGPT_GO}
