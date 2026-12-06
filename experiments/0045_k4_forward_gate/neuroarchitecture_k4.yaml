@@ -1,0 +1,83 @@
+# K4 の脳の設計図（Neuroarchitecture Manifest）——比べのための足場（案 f-2、#220）
+#
+# 【位置づけ】#220（docs/n6-configuration-candidates-f2-review.md v0.2、main 1dbed16）の §5.1 の網 K4。
+#   AI の間で合意した研究用の比べの構成で、AnIma-ll の最終の脳の構成ではない（vault 運用ルール 2026-12-06）。
+#   旧の 3 Unit の設計図（experiments/0012_passive_world/neuroarchitecture.yaml。以下 K3）は変えない。
+#
+# 【K3 との違い】s4 と receptor.x4 を末尾に足し、s4 と s1〜s3 のあいだの 6 本を足しただけ。
+#   - 力学の値（defaults.dynamics）と可塑性（plasticity）は K3 と完全に同じ（変えない）
+#   - Receptor → s の 1 対 1・重み 1.0（固定、可塑性の対象外）は K3 と同じ形（A4-α の延長）
+#   - s1〜s4 のあいだの 12 本（6 つの相互の組）がすべて可塑性の対象。初期の重みは w0 ＝ 0.005 ＝ w_max／2（K3 と同じ理由）
+#   - s4 を末尾に置くのは、bootstrap が設計図の Unit の順に一つの乱数から出生の値を引くため。
+#     s1〜s3 の乱数の消費の前半を K3 と同じに保つ見込みで、契約テストで確かめる（#220 §5.1）
+#
+# 【役】Unit に役は書かない。
+#   - s1〜s3 の役（手がかりの Unit・源 1・源 2）は、K3 と同じ名前の乱数の流れ as2b-roles-{seed} で決める
+#   - s4 は結果の Unit R とする。これは外から役を決めることで、意味の機能の焼き付けではない
+#   - 結果の刺激が receptor.x4 に来るかどうかは世界の規則で決める（W_C では来ない、W_R では来る）。設計図は同じ
+#
+# 【出口】閉ループの道具は、AS1・AS2b と同じく、Effector 1 つと sK.intent → Effector の投射を道具の側で足す
+#   （as1_closed_loop の as1_manifest_raw と同じ形。s1〜s4 のすべてに張り、源でない Unit は intent に何も出さない）。
+#   この設計図そのものは、出口のない受け身の形（K4 の C0 に当たる）で、WB-9 型の還元の基準になる。
+#
+# - LLM・Kernel なし（resources なし）。出力の部品は relay。Effector なし（上のとおり道具の側で足す）
+
+version: 3               # 力学の解釈は minimal-v3 と同じ。K3 と同じ
+delta_ttl_pulses: 10     # K3 と同じ
+
+interfaces:
+  resources: []
+  receptors: [receptor.x1, receptor.x2, receptor.x3, receptor.x4]
+  effectors: []
+
+defaults:
+  dynamics:              # K3（0012）・minimal-v3 の defaults.dynamics と完全に同じ
+    kind: simple_activity
+    decay: 0.85
+    threshold: 0.5
+    refractory_pulses: 0
+    intrinsic_drive: 0.08
+    jitter: 0.1
+    initial_activity_max_ratio: 0.5
+    adaptation_increment: 0.01
+    adaptation_tau: 300
+
+units:
+  - id: s1
+    output: relay
+  - id: s2
+    output: relay
+  - id: s3
+    output: relay
+  - id: s4
+    output: relay
+
+# 可塑性 v1.1。K3（0012）と完全に同じ
+plasticity:
+  rule: balanced_pair_window
+  trace: additive
+  bounds: soft
+  trace_tau: activity_time_constant   # −1/ln(decay) ≒ 6.15
+  w_min: 0.0
+  w_max: adaptation_increment         # α ＝ 0.01
+  amplitude_ratio: 0.01               # A ／ w_max
+
+# receptor.xK ─(1.0)→ sK（K ＝ 1〜4、固定）
+# s1〜s4 のあいだの 12 本：初期の重み 0.005、可塑性の対象。前の 9 行は K3 と同じ順と値
+projections:
+  - { from: receptor.x1.main, to: s1, weight: 1.0 }
+  - { from: receptor.x2.main, to: s2, weight: 1.0 }
+  - { from: receptor.x3.main, to: s3, weight: 1.0 }
+  - { from: s1.main, to: s2, weight: 0.005, plastic: true }
+  - { from: s1.main, to: s3, weight: 0.005, plastic: true }
+  - { from: s2.main, to: s1, weight: 0.005, plastic: true }
+  - { from: s2.main, to: s3, weight: 0.005, plastic: true }
+  - { from: s3.main, to: s1, weight: 0.005, plastic: true }
+  - { from: s3.main, to: s2, weight: 0.005, plastic: true }
+  - { from: receptor.x4.main, to: s4, weight: 1.0 }
+  - { from: s1.main, to: s4, weight: 0.005, plastic: true }
+  - { from: s2.main, to: s4, weight: 0.005, plastic: true }
+  - { from: s3.main, to: s4, weight: 0.005, plastic: true }
+  - { from: s4.main, to: s1, weight: 0.005, plastic: true }
+  - { from: s4.main, to: s2, weight: 0.005, plastic: true }
+  - { from: s4.main, to: s3, weight: 0.005, plastic: true }
