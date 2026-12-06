@@ -1,0 +1,249 @@
+{
+  "declaration": "K4 前方の関門の組（#220 docs/n6-configuration-candidates-f2-review.md v0.2 §5.6）",
+  "version": "0.2",
+  "basis": {
+    "decision_material": {
+      "path": "docs/n6-configuration-candidates-f2-review.md",
+      "pr": 220,
+      "main": "1dbed16"
+    },
+    "contract": {
+      "path": "docs/as2b-minimal-implementation-contract.md",
+      "pr": 176,
+      "main": "6ccec47",
+      "applies": "AS2b の契約を、README §2・§7 の K4 の差分とともに引き継ぐ"
+    },
+    "value_forms_from": {
+      "path": "experiments/0038_as2b_forward_gate/gate_declaration.json",
+      "version": "0.2",
+      "sha256": "e612efc5e6b084e1712520de64a877e0dd477d737b88695252f4cc234a64e1cb",
+      "note": "値の形を引き継ぐ。旧の宣言は上書きしない。旧の 3 Unit の契約・関門・0039〜0043 の判定は凍結"
+    },
+    "review": "#221 v0.1 の独立審査 6210517881（修正必須の 4 群）"
+  },
+  "status": "宣言の案 v0.2。設計の技術受理は実行の GO ではない。関門の道具と契約、容量の確かめ、関門の実行は、それぞれ別の独立の GO を経て、この組を変えずに一度だけ行う。③（両方の世界の統合の研究）と、その後の K4 の研究は、本体の組み立てが同じならこの組を引き継ぐ。v0.2 は、合成の seed を一度も走らせていない段階で、#221 の審査の静的な指摘を直した改訂",
+  "integrity": {
+    "hash_meaning": "sha256 values only detect changes; they do not show that the content is right",
+    "must_check": "the gate tool and every later tool check, before running, the sha256 of this declaration, fixed_before_gate.json, the K4 manifest, the K3 manifest and the 0038 declaration against the approved values, and stop on any mismatch",
+    "identity_fixed": "the approved declaration sha256, the measurement commit, the sha256 of the tool files and the execution environment (Python and dependency versions, machine type) are written into the claim and the attempt record and tied to the existing run records and claims; if any differs from the approval, the gate does not run",
+    "K3_manifest": {
+      "path": "experiments/0012_passive_world/neuroarchitecture.yaml",
+      "sha256": "b07dd2f8fa906e16279202d8539c5bf1e67d826d8eec9b04a10da8aa99277dfd"
+    }
+  },
+  "manifest": {
+    "path": "experiments/0045_k4_forward_gate/neuroarchitecture_k4.yaml",
+    "sha256": "dc3beaa37455e501e8085e8bf11baf06731540959fc56ff62c531f6a3cead235",
+    "units": [
+      "s1",
+      "s2",
+      "s3",
+      "s4"
+    ],
+    "plastic_edges": 12,
+    "receptors": [
+      "receptor.x1",
+      "receptor.x2",
+      "receptor.x3",
+      "receptor.x4"
+    ],
+    "closed_loop_additions": "Effector 1 つと sK.intent → Effector（K = 1〜4）を道具の側で足す（as1_closed_loop の as1_manifest_raw と同じ形）"
+  },
+  "schedule": {
+    "cue_pulses": {
+      "first": 41,
+      "spacing": 41,
+      "count": 50
+    },
+    "window_offset_o": 2,
+    "window_length_W": 19
+  },
+  "exit": {
+    "tie_rule": "close_window_without_intent"
+  },
+  "world": {
+    "delay_L": 2,
+    "multiplicity": "per_reservation",
+    "rule_c_assignment": "both_values_as_separate_bodies",
+    "worlds": {
+      "W_C": {
+        "consequence_receptor": "cue_receptor",
+        "receptor_of_s4": "no events"
+      },
+      "W_R": {
+        "consequence_receptor": "receptor.x4 (result Unit R = s4)"
+      }
+    },
+    "source_receptors": "no events (WB-6)",
+    "lc3": null
+  },
+  "roles": {
+    "stream": "as2b-roles-{seed}",
+    "permuted_units": [
+      "s1",
+      "s2",
+      "s3"
+    ],
+    "assigned_roles": [
+      "cue",
+      "source1",
+      "source2"
+    ],
+    "result_unit": "s4（外からの固定の指定。意味の機能の焼き付けではない）",
+    "action_ids": {
+      "source1": "A1",
+      "source2": "A2"
+    }
+  },
+  "bodies": {
+    "per_individual": [
+      {
+        "world": "W_C",
+        "rule_c": "A1"
+      },
+      {
+        "world": "W_C",
+        "rule_c": "A2"
+      },
+      {
+        "world": "W_R",
+        "rule_c": "A1"
+      },
+      {
+        "world": "W_R",
+        "rule_c": "A2"
+      }
+    ],
+    "plasticity": "on",
+    "outlet": true,
+    "respond": true,
+    "interventions": "none",
+    "pulses": 2072
+  },
+  "synthetic_seeds": {
+    "first": 39401,
+    "last": 39440,
+    "count": 40,
+    "why_40": "the same number of individuals as gate v0.2 (31001-31040); the majority criterion 21 of 40 can turn on a single individual"
+  },
+  "evaluation": {
+    "per_body_quantities": [
+      "windows",
+      "decided",
+      "tie",
+      "none",
+      "A1_occurred",
+      "A2_occurred"
+    ],
+    "decided_means": "outcome is A1 or A2",
+    "q": 0.2,
+    "q_meaning": "operational feasibility floor: decided >= 10 of the 50 windows (integer, 10/50); the same quantity as gate v0.2; not a guarantee of estimation precision",
+    "body_feasible": "in the same body: decided >= 10 AND A1_occurred AND A2_occurred",
+    "individual_feasible": "all four bodies of the seed (W_C and W_R, rule_c = A1 and A2) are body_feasible",
+    "why_joint": "a conservative common operating scaffold for the integrated study, chosen before any run: one gate and one pass/fail for both worlds. The primary judgments of study 3 are per world, and the cross-world pair I is descriptive only, so the joint rule is not required by the judgments. It can stop the whole study even when one world alone would be measurable; a fail is not a statement that either world cannot be measured",
+    "population": "40 individuals (seeds 39401-39440); the four bodies of an individual share the birth state and are not independent; no exclusion",
+    "pass": "number of feasible individuals is strictly greater than half of the individuals (>= 21 of 40)",
+    "not_guaranteed": [
+      "measurability or precision of the weight quantities over the 25 experience windows (1-25)",
+      "measurability or precision in the FREEZE trial windows (26-50) of the study 3 clones (Q_next)",
+      "that the 50-window limitation acts equally in the two worlds"
+    ]
+  },
+  "outcomes": {
+    "valid_pass": "the gate is satisfied; study 3 may go to its own preregistration and GOs",
+    "valid_negative": "a valid attempt with pass = false is a legitimate negative result of the gate, not a failure of the attempt; the K4 study stops and no value is changed",
+    "invalid": "a validity check failed: no pass/fail is reported, the gate is not satisfied, and the attempt is not counted as negative",
+    "failed": "an exception or a resource limit stopped the attempt before evaluation: no pass/fail is reported",
+    "after_invalid_or_failed": "no retry by changing the declaration sha256, --out or the machine. What follows is decided by an independent review that reads only the sealed technical record (never layer A/B contents or any partial evaluation). If the cause needs a change of design or values, the K4 study stops; no value is tuned after the gate"
+  },
+  "forbidden_outputs": [
+    "per-body or pooled counts of A1 and of A2 separately",
+    "any proportion of A1 (or A2) among decided windows",
+    "any change over windows or time",
+    "any difference between the rule_c = A1 and rule_c = A2 bodies",
+    "any difference between the W_C and W_R bodies",
+    "firing counts or trajectories of any Unit, weights or traces",
+    "per-body run time, record size or other side signals",
+    "progress output, exception text, counts of finished bodies or elapsed time before the result",
+    "per-individual feasibility lists",
+    "any judgment quantity of study 3 or later studies"
+  ],
+  "allowed_outputs": [
+    "pass / fail",
+    "number of feasible individuals",
+    "aggregate counts of bodies short of each condition (decided rate, A1_occurred, A2_occurred), pooled over worlds and rules",
+    "for an invalid attempt: the names of the failed checks",
+    "for a failed attempt: the status failed and its category (resource_limit or exception)"
+  ],
+  "audit_records": [
+    "layer A: I2 decider records per body",
+    "layer B: world intent records per body (delta_id, source_id, created_pulse, action)",
+    "world consequence events and all receptor events per body (pulse, receptor)",
+    "CT-E10 audit result per body",
+    "Pulse 0 state per body (birth values, ids, roles, wiring, brain values)",
+    "sha256 of this declaration, of fixed_before_gate.json, of the K4 and K3 manifests and of the 0038 declaration"
+  ],
+  "sealing": "audit records of the gate and of the capacity check are written to a sealed location and are not read before the report; only the allowed outputs leave the run",
+  "validity": {
+    "rule": "if any check fails, the attempt is invalid: no pass/fail is reported and the gate is not satisfied (fail-closed)",
+    "checks": [
+      "the sha256 of this declaration, fixed_before_gate.json, the K4 manifest, the K3 manifest and the 0038 declaration equal the approved values; the measurement commit, tool file sha256 and environment equal the approved ones",
+      "the set of body rows equals exactly {39401..39440} x {W_C, W_R} x {A1, A2}: no missing or duplicate rows, independent of order",
+      "the four bodies of a seed have the same birth values, unit ids, roles and Pulse 0 state; the W_C and W_R bodies differ only in the consequence receptor; the A1 and A2 bodies differ only in rule_c",
+      "the birth values of s1-s3 in K4 equal those of the K3 manifest built with the same seed (birth prefix)",
+      "wiring per body: all projection ids, endpoints and order equal the K4 manifest plus the closed-loop additions; the 4 receptor projections are fixed at 1.0; the 12 plastic edges start at w0 = 0.005; all dynamics and plasticity values equal the manifest",
+      "no intent from non-source units (cue unit and R) in any body",
+      "every body: no events at source receptors; in W_C no events at receptor.x4; the receptor event sequence is exactly the cue schedule plus the consequence events",
+      "every body: consequence events are one-to-one with intents whose action equals rule_c, reserved at the intent and realised at intent pulse + L - 1 at the declared receptor of its world",
+      "every body: CT-E10 audit ok (layer A = layer B one-to-one, issued + carried = wins, unique delta ids, log = world)",
+      "every body: all declared windows reached and closed (records = windows; decided + tie + none = windows)",
+      "every body: no carried-over (unissued) intent and no pending reservation at the end (pulses = b_K + L)"
+    ],
+    "invalid_is_not_negative": "an invalid attempt is not a negative result and is not rerun on new seeds"
+  },
+  "one_time_execution": {
+    "go": "an independent GO is required before the capacity check and, separately, before the gate run",
+    "seed_recheck": "before the first contract test, the capacity check and the gate run, the seed range of that step is checked again against all branches and the usage history; the ranges stay reserved and unrun until then",
+    "claim": "experiments/0045_k4_forward_gate/attempts/claim-<declaration sha256>.json, created exclusively (O_CREAT | O_EXCL) before the first seed",
+    "refusal": "if the claim exists, the gate does not run, whatever --out or the machine is",
+    "attempt_record": "experiments/0045_k4_forward_gate/attempts/attempt-<declaration sha256>.<completed|invalid|failed>.json, created exclusively",
+    "completion": "all 40 individuals x 4 bodies must finish before any evaluation; partial records are not evaluated",
+    "blind": "the run reports only the allowed outputs; no one reads layer A/B contents before the report",
+    "failure": "an exception or a resource limit keeps the claim; the public attempt record holds only the status failed and its category; the exception text, the number of finished bodies and the times go into a sealed technical record that is not read before an independent review",
+    "restart": "see outcomes.after_invalid_or_failed; the tool has no override"
+  },
+  "contract_stage": {
+    "gate_tool_first": "the gate tool's contract tests (synthetic seeds 39301-39399, technical true/false only, no values shown) must first satisfy the common contracts: K4 same birth and roles, K3 consistency (the generalised tool reproduces the existing AS2b bodies bit for bit on the K3 manifest), CT-E10, the world rules, WB-9 reduction to the K4 passive form, and the checks of this declaration",
+    "later": "clone, transplant and FREEZE contracts belong to the study 3 tool and are reviewed separately"
+  },
+  "resource_limits": {
+    "environment": "the same execution environment as the capacity check",
+    "memory_total_all_processes_gib": 4,
+    "memory_per_process_gib": 2,
+    "disk_mb": 200,
+    "wall_time_minutes": 30,
+    "scope": "all parallel processes and the evaluation",
+    "on_exceed": "stop; failed attempt record as in one_time_execution.failure; no rerun without independent review",
+    "capacity_check_before_gate": "after its own GO, with the gate tool, on capacity seeds 39451-39452 (4 bodies each), output only peak RSS, wall time and record size; no behaviour, weights or evaluation quantities; records sealed; stop if over the limits",
+    "implementation_review": "the way the limits are measured and enforced is checked in the review of the gate tool"
+  },
+  "fixed_before_gate": {
+    "path": "experiments/0045_k4_forward_gate/fixed_before_gate.json",
+    "sha256": "360bbf95bc6435f5baa163bd470bc1ad2f1f7058b91d587467fd6f7eee852bc1",
+    "meaning": "the design of study 3 (Q_next in both worlds, integrated), fixed before the gate; the preregistration does not change it"
+  },
+  "history": [
+    {
+      "version": "0.1",
+      "sha256": "47b30024a59444e014043318454dff5be327528aea5f16da46c23e772198c1b4",
+      "commit": "8a228f6",
+      "revised_because": [
+        "#221 review 6210517881 (3): why_joint wrongly said the primary comparison pairs the two worlds; the reason for 40 individuals was wrong; q was not stated as the integer 10/50",
+        "#221 review 6210517881 (3): validity checked counts but not the exact body set, the same birth and roles, the birth prefix, the wiring and brain values, the consequence one-to-one rule or the receptor event sequence",
+        "#221 review 6210517881 (3): failed attempts exposed the number of finished bodies; valid negative, invalid and failed were not separated; retry routes (hash, --out, machine) were not closed; GOs for the capacity check and the gate were not separated",
+        "#221 review 6210517881 (4): the meaning of the hashes and the duty to check them, the K3 manifest and the 0038 declaration as check targets, the seed rechecks before each step"
+      ],
+      "synthetic_gate_seeds_run_before_revision": false
+    }
+  ]
+}
