@@ -1,24 +1,22 @@
 """実験 0045：K4 の前方の関門と、その前の容量の確かめを走らせるコード（README §1・§7・§8、`gate_declaration.json` v0.2）。
 
 【この PR では走らせない】#221 の設計の受理は、この道具の受理でも実行の GO でもない。容量の確かめ（--step capacity_check）と
-関門（--step gate）は、それぞれ別の独立の GO の後に、承認の記録（approvals/<step>.json）が main にあるときだけ走る。
+関門（--step gate）は、それぞれ別の独立の GO の後に、承認の記録（approvals/<step>.json）が正本の main にあるときだけ走る。
+TOOL.md に、守ること・限界・手順を書いた。要点：
 
-守ること（宣言の integrity・one_time_execution・outcomes・sealing・resource_limits）
-- 読むのは宣言と固定の設計と設計図だけ。値をこのコードに書き込まない。宣言・固定の設計・K4 と K3 の設計図・0038 の宣言の
-  SHA-256 が固定した値と違えば止まる（ハッシュは改変の検出だけ。照合はこのコードの義務）
-- 承認の記録：main にある approvals/<step>.json の、宣言・五つのファイル・道具のファイルの SHA-256、実行環境、seed の範囲と
-  その照合が、今の checkout と一致しなければ走らない。checkout は origin/main と同じ commit で、作業木に変更がないこと
-- 一度だけ：最初の seed の前に、共有の札（origin の refs/heads/claims/0045-<step>-<sha の先頭 16 字>。強制なしの push で作る。
-  あれば別の計算機・別の checkout・別の --out でも走らない）と、手元の札（attempts/ の O_EXCL）を作る。札を消す口はない。
-  ハッシュ・--out・計算機を変えても、承認の記録と共有の札がない限り走らない
-- 盲検と封印：本体ごとの記録・有効性の詳細・合否の内訳・失敗の技術の記録は、作業木の外の --out の sealed/（0o700。各ファイル
-  0o400、O_EXCL）に書き、報告の前に読まない。公開するのは宣言の allowed_outputs だけ（関門：合否・合格の個体の数・条件ごとに
-  足りない本体の数（世界と規則をまとめる）、無効なら合わなかった検査の名、失敗なら「失敗」と区分。容量の確かめ：最大 RSS・
-  時間・記録の大きさ）。結果の前に、進捗・例外の本文・終えた本体の数・時間を出さない
-- 有効な不合格・無効・失敗を分ける。無効は合否を出さない。失敗の公開は区分だけで、例外の本文・終えた本体の数・時間は封印した
-  技術の記録に入れる
-- 資源：一つのプロセスで走らせる（全プロセスの合計 ＝ そのプロセス）。最大 RSS 2 GiB・封印の記録 200 MB・時間 30 分を超えたら
-  止める（時間は SIGALRM でも止める）。超えたら失敗（区分 resource_limit）
+- 正本：origin の取得先と送り先が正本（github.com/ushinonaruki/anima-ll）で、GitHub の API で見た main が origin/main と同じ
+  ときだけ走る。照合の対象の五つのファイルの SHA-256、承認の記録（具体的な独立審査の URL・測定の commit・道具・環境・seed の
+  範囲とその照合）、HEAD ＝ origin/main・作業木の清さ・測定の commit から HEAD までに記録のほかの変更がないこと、を確かめる
+- 一度だけ：最初の seed の前に、正本に共有の札（refs/heads/claims/0045-k4-forward-gate/<段>/<宣言の SHA-256>）を作る。
+  作るのは「その ref がないときだけ」の比較と交換（--force-with-lease=<ref>:）で、同じ commit でも既にあれば拒まれる。結末も
+  札の commit からの比較と交換で書く。正本の札・main の記録のどちらかがあれば、別の計算機・checkout・--out でも走らない
+- 測定は fork した子のプロセス（worker）で行う。worker の標準出力と標準エラーは封印の場所に向け、外に出さない。worker は
+  本体ごとに記録を封印の場所に書き、個体ごとに有効性の検査をして記録を手放す（全記録を持ち続けない）
+- 資源：親（supervisor）が、worker とその子孫の RSS（VmRSS・VmHWM）、封印の場所の大きさ、時間を 0.05 秒ごとに見張り、上限を
+  超えたら worker の群れを止める。worker の中でも、書く前に封印の総量を確かめ、RLIMIT_FSIZE を置く。終わった後に、worker の
+  最大 RSS（wait4）・親の最大 RSS・子の最大 RSS・封印の総量・時間をもう一度確かめ、超えていたら完走にしない（Linux に限る）
+- 盲検：公開するのは宣言の allowed_outputs だけ。結末は、正本の札に比較と交換で書けたときにだけ公開する。書けなければ
+  「未確定」で止まり、合否を出さない（独立審査が扱う。走らせ直さない）。失敗は区分だけを出す
 """
 
 import argparse
@@ -28,9 +26,10 @@ import importlib.util
 import json
 import os
 import platform
+import random
+import re
 import resource
 import signal
-import stat
 import subprocess
 import sys
 import time
@@ -45,23 +44,32 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 DECLARATION = HERE / "gate_declaration.json"
 FIXED = HERE / "fixed_before_gate.json"
-ATTEMPTS_DIR = HERE / "attempts"
-APPROVALS_REL = "experiments/0045_k4_forward_gate/approvals"
+EXP_REL = "experiments/0045_k4_forward_gate"
+APPROVALS_REL = f"{EXP_REL}/approvals"
+ATTEMPTS_REL = f"{EXP_REL}/attempts"
+ATTEMPTS_DIR = ROOT / ATTEMPTS_REL
+
+CANONICAL_REPO = "ushinonaruki/anima-ll"
+CANONICAL_URLS = (f"https://github.com/{CANONICAL_REPO}", f"https://github.com/{CANONICAL_REPO}.git")
+DECLARATION_ID = "experiments/0045_k4_forward_gate/gate_declaration.json v0.2"
+CLAIM_REF_PREFIX = "refs/heads/claims/0045-k4-forward-gate"
+GO_URL = re.compile(rf"^https://github\.com/{re.escape(CANONICAL_REPO)}/pull/\d+#(pullrequestreview|issuecomment)-\d+$")
+RECORD_PATH = re.compile(rf"^{re.escape(EXP_REL)}/(approvals|attempts)/[^/]+\.json$")
 
 DECLARATION_SHA256 = "898394b45ef09458510172b50888a0c570653dfae7325e8e0fa6135c84fc6fbe"
 CHECKED_FILES = {   # 名前 → (リポジトリの中の道、固定した SHA-256)
-    "declaration": ("experiments/0045_k4_forward_gate/gate_declaration.json", DECLARATION_SHA256),
-    "fixed_before_gate": ("experiments/0045_k4_forward_gate/fixed_before_gate.json",
+    "declaration": (f"{EXP_REL}/gate_declaration.json", DECLARATION_SHA256),
+    "fixed_before_gate": (f"{EXP_REL}/fixed_before_gate.json",
                           "360bbf95bc6435f5baa163bd470bc1ad2f1f7058b91d587467fd6f7eee852bc1"),
-    "K4_manifest": ("experiments/0045_k4_forward_gate/neuroarchitecture_k4.yaml",
+    "K4_manifest": (f"{EXP_REL}/neuroarchitecture_k4.yaml",
                     "dc3beaa37455e501e8085e8bf11baf06731540959fc56ff62c531f6a3cead235"),
     "K3_manifest": ("experiments/0012_passive_world/neuroarchitecture.yaml",
                     "b07dd2f8fa906e16279202d8539c5bf1e67d826d8eec9b04a10da8aa99277dfd"),
     "declaration_0038": ("experiments/0038_as2b_forward_gate/gate_declaration.json",
                          "e612efc5e6b084e1712520de64a877e0dd477d737b88695252f4cc234a64e1cb"),
 }
-TOOL_FILES = ("experiments/0045_k4_forward_gate/gate.py", "experiments/0045_k4_forward_gate/k4.py",
-              "experiments/as2b_choice/as2b.py", "experiments/as1_closed_loop/as1.py")
+TOOL_FILES = (f"{EXP_REL}/gate.py", f"{EXP_REL}/k4.py", "experiments/as2b_choice/as2b.py",
+              "experiments/as1_closed_loop/as1.py")
 STEPS = ("capacity_check", "gate")
 REPORT_KEYS = ("windows", "decided", "tie", "none", "A1_occurred", "A2_occurred")
 OUTCOMES = ("A1", "A2", "tie", "none")
@@ -69,28 +77,23 @@ CHECK_IDS = ("V1_identity", "V2_body_set", "V3_same_birth_and_pulse0", "V4_birth
              "V6_no_nonsource_intent", "V7_receptor_events", "V8_consequence_one_to_one", "V9_ct_e10",
              "V10_windows_reached_and_closed", "V11_nothing_pending_at_end")
 FAILURE_CATEGORIES = ("resource_limit", "exception")
+POLL_SECONDS = 0.05
+FINALIZE_SECONDS_MAX = 120          # 結末の確定（正本への書き込みと手元の記録）に取っておく時間の上限
+GIT_PUSH_TIMEOUT = 60
 
 
 # ---- 例外 ------------------------------------------------------------------------------
 
 class DeclarationMismatch(RuntimeError):
-    """宣言・固定の設計・設計図・0038 の宣言のハッシュが、固定した値と違う。"""
+    """照合の対象のファイルのハッシュが、固定した値と違う（札の前。seed に触れない）。"""
 
 
 class AttemptRefused(RuntimeError):
-    """走らせない（承認の記録がない・合わない、checkout が承認と違う、札がもうある、出力先に前の記録がある）。seed に触れない。"""
+    """走らせない（札の前。seed に触れない）。"""
 
 
 class ResourceLimitExceeded(RuntimeError):
     """資源の上限を超えた（失敗の区分 resource_limit）。"""
-
-
-class AttemptFailed(RuntimeError):
-    """札の後に止まった（失敗）。公開するのは区分だけ。"""
-
-    def __init__(self, category: str) -> None:
-        super().__init__(f"失敗（区分 {category}）")
-        self.category = category
 
 
 # ---- 小さな道具 --------------------------------------------------------------------------
@@ -100,7 +103,7 @@ def _now() -> str:
 
 
 def _json_bytes(data) -> bytes:
-    return (json.dumps(data, ensure_ascii=False, indent=1, sort_keys=False) + "\n").encode("utf-8")
+    return (json.dumps(data, ensure_ascii=False, indent=1) + "\n").encode("utf-8")
 
 
 def _normalize(data):
@@ -111,8 +114,8 @@ def _normalize(data):
 def write_exclusive(path: Path, data, *, mode: int = 0o644) -> str:
     """排他に作って書く（あれば FileExistsError）。上書きしない。書いた中身の SHA-256 を返す。"""
     path.parent.mkdir(parents=True, exist_ok=True)
-    raw = _json_bytes(data)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    raw = data if isinstance(data, bytes) else _json_bytes(data)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "wb") as f:
         f.write(raw)
         f.flush()
@@ -125,6 +128,10 @@ def sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def dir_bytes(path: Path) -> int:
+    return sum(p.stat().st_size for p in path.rglob("*") if p.is_file()) if path.exists() else 0
+
+
 def current_environment() -> dict[str, str]:
     import yaml
     return {"python": platform.python_version(), "implementation": platform.python_implementation(),
@@ -135,16 +142,26 @@ def tool_file_hashes(root: Path = ROOT) -> dict[str, str]:
     return {rel: sha256_file(root / rel) for rel in TOOL_FILES}
 
 
-# ---- ハッシュの照合（integrity.must_check） ---------------------------------------------
+def expected_roles(seed: int) -> dict[str, str]:
+    """役の期待値を、AS2b と同じ名前の乱数の流れ（`as2b-roles-{seed}`）から、道具とは別に計算する（検査 3）。"""
+    order = ["s1", "s2", "s3"]
+    random.Random(f"as2b-roles-{seed}").shuffle(order)
+    cue, source1, source2 = order
+    return {"cue": cue, "source1": source1, "source2": source2, "result": "s4",
+            "cue_receptor": f"receptor.x{cue[1:]}", "result_receptor": "receptor.x4",
+            "source1_action": "A1", "source2_action": "A2", "config": "K4"}
+
+
+# ---- 宣言と照合 --------------------------------------------------------------------------
 
 def check_files(root: Path = ROOT, expected: dict[str, tuple[str, str]] = CHECKED_FILES) -> dict[str, str]:
-    """五つのファイルの SHA-256 を照合する。一つでも違えば DeclarationMismatch（走らせない）。"""
+    """五つのファイルの SHA-256 を照合する。一つでも違えば DeclarationMismatch。"""
     found, problems = {}, []
     for name, (rel, digest) in expected.items():
         actual = sha256_file(root / rel)
         found[name] = actual
         if actual != digest:
-            problems.append(f"{name}（{rel}）の SHA-256 {actual} が、固定した {digest} と違う")
+            problems.append(f"{name}（{rel}）の SHA-256 が固定した値と違う")
     if problems:
         raise DeclarationMismatch("; ".join(problems))
     return found
@@ -192,8 +209,6 @@ def check_supported(decl: dict) -> None:
         raise ValueError(f"この道具が実現しない宣言の欄: {problems}")
 
 
-# ---- 段ごとの seed ----------------------------------------------------------------------
-
 def step_seeds(step: str, decl: dict, fixed: dict) -> range:
     if step == "gate":
         s = decl["synthetic_seeds"]
@@ -233,7 +248,27 @@ def declared_bodies(decl: dict, seeds) -> Counter:
     return Counter((seed, b["world"], b["rule_c"]) for seed in seeds for b in decl["bodies"]["per_individual"])
 
 
-# ---- git：checkout・承認の記録・共有の札 -------------------------------------------------
+@dataclass
+class Limits:
+    rss_per_process: int
+    rss_total: int
+    disk_bytes: int
+    wall_seconds: float
+
+    @classmethod
+    def from_declaration(cls, decl: dict) -> "Limits":
+        r = decl["resource_limits"]
+        return cls(rss_per_process=int(r["memory_per_process_gib"] * 1024 ** 3),
+                   rss_total=int(r["memory_total_all_processes_gib"] * 1024 ** 3),
+                   disk_bytes=int(r["disk_mb"] * 1000 ** 2), wall_seconds=float(r["wall_time_minutes"] * 60))
+
+    @property
+    def finalize_seconds(self) -> float:
+        """結末の確定に取っておく時間（30 分なら 120 秒）。測定（worker）はその前に終わらなければならない。"""
+        return min(FINALIZE_SECONDS_MAX, 0.1 * self.wall_seconds)
+
+
+# ---- git：正本・checkout・承認・共有の札 -------------------------------------------------
 
 @dataclass
 class Git:
@@ -242,7 +277,7 @@ class Git:
     branch: str = "main"
 
     def run(self, *args: str, input_bytes: bytes | None = None, env: dict | None = None,
-            timeout: int = 120) -> subprocess.CompletedProcess:
+            timeout: float = 120) -> subprocess.CompletedProcess:
         full_env = None if env is None else {**os.environ, **env}
         return subprocess.run(["git", "-C", str(self.repo), *args], input=input_bytes, capture_output=True,
                               timeout=timeout, check=False, env=full_env)
@@ -250,34 +285,56 @@ class Git:
     def out(self, *args: str, **kw) -> str:
         res = self.run(*args, **kw)
         if res.returncode != 0:
-            raise AttemptRefused(f"git {' '.join(args[:2])} が失敗した：{res.stderr.decode('utf-8', 'replace').strip()}")
+            raise AttemptRefused(f"git {' '.join(args[:2])} が失敗した")
         return res.stdout.decode("utf-8").strip()
 
     def head(self) -> str:
         return self.out("rev-parse", "HEAD")
 
+    def remote_urls(self) -> list[str]:
+        fetch = self.out("remote", "get-url", self.remote)
+        push = self.out("remote", "get-url", "--push", "--all", self.remote).splitlines()
+        return [fetch, *push]
+
     def check_checkout(self) -> str:
         """origin/main を取り直し、HEAD がそれと同じで、作業木に変更・追跡されないファイルがないことを確かめる。"""
-        self.out("fetch", "--quiet", self.remote, self.branch)
+        self.out("fetch", "--quiet", self.remote, f"+refs/heads/{self.branch}:refs/remotes/{self.remote}/{self.branch}")
         head, main = self.head(), self.out("rev-parse", f"{self.remote}/{self.branch}")
         if head != main:
-            raise AttemptRefused(f"HEAD {head} が {self.remote}/{self.branch} {main} と違う（承認した main から走らせる）")
-        dirty = self.out("status", "--porcelain", "--untracked-files=all")
-        if dirty:
-            raise AttemptRefused("作業木に変更か追跡されないファイルがある（承認した commit のまま走らせる）")
+            raise AttemptRefused("HEAD が origin/main と違う（承認の記録を含む正本の main から走らせる）")
+        if self.out("status", "--porcelain", "--untracked-files=all"):
+            raise AttemptRefused("作業木に変更か追跡されないファイルがある")
         return head
 
-    def show_head(self, rel: str) -> bytes | None:
-        res = self.run("show", f"HEAD:{rel}")
+    def check_clean_and_published(self) -> str:
+        """作業木に変更がなく、HEAD が正本のどれかの branch に含まれることを確かめて HEAD を返す（契約テストの口）。"""
+        self.out("fetch", "--quiet", self.remote, f"+refs/heads/*:refs/remotes/{self.remote}/*", timeout=600)
+        if self.out("status", "--porcelain", "--untracked-files=all"):
+            raise AttemptRefused("作業木に変更か追跡されないファイルがある")
+        head = self.head()
+        if not self.out("branch", "-r", "--contains", head):
+            raise AttemptRefused("HEAD が正本の branch にない")
+        return head
+
+    def show(self, rev: str, rel: str) -> bytes | None:
+        res = self.run("show", f"{rev}:{rel}")
         return res.stdout if res.returncode == 0 else None
 
-    def remote_ref_exists(self, ref: str) -> bool:
-        res = self.run("ls-remote", "--exit-code", self.remote, ref)
-        if res.returncode == 0:
-            return True
-        if res.returncode == 2:
-            return False
-        raise AttemptRefused(f"共有の札の有無を確かめられない（git ls-remote：{res.stderr.decode('utf-8', 'replace').strip()}）")
+    def is_ancestor(self, a: str, b: str) -> bool:
+        return self.run("merge-base", "--is-ancestor", a, b).returncode == 0
+
+    def changed_paths(self, a: str, b: str) -> list[str]:
+        return [p for p in self.out("diff", "--name-only", a, b).splitlines() if p]
+
+    def remote_refs(self, prefix: str) -> dict[str, str]:
+        res = self.run("ls-remote", self.remote, f"{prefix}*", f"{prefix}/*")
+        if res.returncode != 0:
+            raise AttemptRefused("正本の札の一覧を読めない")
+        refs = {}
+        for line in res.stdout.decode("utf-8").splitlines():
+            sha, ref = line.split("\t", 1)
+            refs[ref] = sha
+        return refs
 
     def commit_files(self, files: dict[str, bytes], parent: str, message: str) -> str:
         """作業木に触れずに、files だけを持つ木の commit を作る（親は parent）。"""
@@ -290,13 +347,47 @@ class Git:
                  "GIT_COMMITTER_NAME": "anima-0045-gate", "GIT_COMMITTER_EMAIL": "noreply@anthropic.com"}
         return self.out("commit-tree", tree, "-p", parent, "-m", message, env=ident)
 
-    def push_new(self, commit: str, ref: str) -> bool:
-        """強制なしで push する。共有の札の ref がまだなければ作られ、あれば（別の commit から）拒まれる。"""
-        return self.run("push", "--quiet", self.remote, f"{commit}:{ref}", timeout=300).returncode == 0
+    def push_create(self, commit: str, ref: str) -> bool:
+        """ref がないときだけ作る（比較と交換。期待する値は「ない」）。既にあれば、同じ commit でも拒まれる。"""
+        res = self.run("push", "--porcelain", f"--force-with-lease={ref}:", self.remote, f"{commit}:{ref}",
+                       timeout=GIT_PUSH_TIMEOUT)
+        return res.returncode == 0 and _pushed(res.stdout, ref)
+
+    def push_update(self, commit: str, ref: str, expected: str, timeout: float = GIT_PUSH_TIMEOUT) -> bool:
+        """ref が expected のときだけ commit に進める（比較と交換）。"""
+        res = self.run("push", "--porcelain", f"--force-with-lease={ref}:{expected}", self.remote, f"{commit}:{ref}",
+                       timeout=timeout)
+        return res.returncode == 0 and _pushed(res.stdout, ref)
+
+
+def _pushed(stdout: bytes, ref: str) -> bool:
+    """push --porcelain の出力で、その ref が実際に作られた・進んだ（"*" か " "）ことを確かめる（"=" の何もしないを除く）。"""
+    for line in stdout.decode("utf-8", "replace").splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 2 and parts[1].endswith(f":{ref}"):
+            return parts[0] in ("*", " ", "+")
+    return False
+
+
+def canonical_check(git: Git) -> None:
+    """origin の取得先と送り先が正本で、GitHub の API で見た正本の main が origin/main と同じことを確かめる。
+
+    契約テストは、この関数を一時の bare の git に合う形に差し替える（Context の引数。コマンドの口からは差し替えられない）。
+    """
+    urls = git.remote_urls()
+    if any(u not in CANONICAL_URLS for u in urls):
+        raise AttemptRefused("origin の取得先か送り先が正本でない")
+    git.out("fetch", "--quiet", git.remote, f"+refs/heads/{git.branch}:refs/remotes/{git.remote}/{git.branch}")
+    res = subprocess.run(["gh", "api", f"repos/{CANONICAL_REPO}/git/ref/heads/{git.branch}", "--jq", ".object.sha"],
+                         capture_output=True, timeout=60, check=False)
+    if res.returncode != 0:
+        raise AttemptRefused("GitHub の API で正本の main を読めない")
+    if res.stdout.decode("utf-8").strip() != git.out("rev-parse", f"{git.remote}/{git.branch}"):
+        raise AttemptRefused("GitHub の API の main と origin/main が違う")
 
 
 def claim_ref(step: str, digest: str) -> str:
-    return f"refs/heads/claims/0045-{step}-{digest[:16]}"
+    return f"{CLAIM_REF_PREFIX}/{step}/{digest}"
 
 
 def claim_name(step: str, digest: str) -> str:
@@ -308,49 +399,146 @@ def attempt_name(step: str, digest: str, status: str) -> str:
     return base if step == "gate" else f"capacity-{base}"
 
 
-def load_approval(git: Git, step: str) -> dict:
-    raw = git.show_head(f"{APPROVALS_REL}/{step}.json")
+ATTEMPT_STATUSES = ("completed", "invalid", "failed", "unconfirmed")
+
+
+def load_approval(git: Git, step: str, rev: str = "HEAD") -> tuple[dict, str]:
+    raw = git.show(rev, f"{APPROVALS_REL}/{step}.json")
     if raw is None:
-        raise AttemptRefused(f"承認の記録 {APPROVALS_REL}/{step}.json が HEAD にない（独立の GO の後に main に置く）")
-    return json.loads(raw.decode("utf-8"))
+        raise AttemptRefused(f"承認の記録 {APPROVALS_REL}/{step}.json が HEAD にない（独立の GO の後に正本の main に置く）")
+    return json.loads(raw.decode("utf-8")), hashlib.sha256(raw).hexdigest()
 
 
 def check_approval(approval: dict, *, step: str, digest: str, files: dict[str, str], tools: dict[str, str],
-                   environment: dict[str, str], seeds: range, git: Git) -> None:
-    """承認の記録が、この段・この宣言・五つのファイル・道具・環境・seed の範囲とその照合に一致することを確かめる。"""
+                   environment: dict[str, str], seeds: range, git: Git, head: str) -> list[str]:
+    """承認の記録を照合し、合わない欄の名前を返す（空なら合う）。
+
+    - go：正本の PR の具体的な審査か意見の URL（形だけの照合。中身は承認の記録の PR を独立審査が確かめて main に入れる）
+    - measurement_commit：道具を入れた正本の commit。HEAD の祖先で、そこから HEAD までの変更は承認と試みの記録（JSON）だけ。
+      道具のファイルの SHA-256 が、その commit と今の作業木の両方で承認の値と同じ（無関係な後の main の変更を同じ承認にしない）
+    - environment：実行環境（Linux に限る）。seeds と seed_recheck：その段の範囲と、照合の用途・時点・根拠
+    """
     problems = []
     if approval.get("step") != step:
         problems.append("step")
-    if not str(approval.get("go", "")).startswith("https://github.com/"):
-        problems.append("go（独立の GO の記録の場所）")
-    if approval.get("declaration_sha256") != digest:
-        problems.append("declaration_sha256")
+    if approval.get("declaration_id") != DECLARATION_ID or approval.get("declaration_sha256") != digest:
+        problems.append("declaration")
+    if not GO_URL.match(str(approval.get("go", ""))):
+        problems.append("go")
     if approval.get("checked_files") != files:
         problems.append("checked_files")
     if approval.get("tool_files") != tools:
         problems.append("tool_files")
-    if approval.get("environment") != environment:
+    commit = str(approval.get("measurement_commit", ""))
+    if not re.fullmatch(r"[0-9a-f]{40}", commit) or not git.is_ancestor(commit, head):
+        problems.append("measurement_commit")
+    else:
+        if any(not RECORD_PATH.match(p) for p in git.changed_paths(commit, head)):
+            problems.append("measurement_commit から HEAD までに、記録のほかの変更がある")
+        at_commit = {rel: hashlib.sha256(git.show(commit, rel) or b"").hexdigest() for rel in TOOL_FILES}
+        if at_commit != tools:
+            problems.append("measurement_commit の道具のファイル")
+    if approval.get("environment") != environment or environment.get("system") != "Linux":
         problems.append("environment")
     if approval.get("seeds") != [seeds[0], seeds[-1]]:
         problems.append("seeds")
     recheck = approval.get("seed_recheck") or {}
-    if recheck.get("range") != [seeds[0], seeds[-1]] or recheck.get("result") != "no_overlap":
+    if (recheck.get("use") != step or recheck.get("range") != [seeds[0], seeds[-1]] or recheck.get("result") != "no_overlap"
+            or not isinstance(recheck.get("known_non_seed_mentions"), list) or not recheck.get("checked_at_commit")):
         problems.append("seed_recheck")
-    if step == "gate":
-        rel = f"experiments/0045_k4_forward_gate/attempts/{attempt_name('capacity_check', digest, 'completed')}"
-        if git.show_head(rel) is None:
-            problems.append("容量の確かめの完了の記録が HEAD にない")
-    if problems:
-        raise AttemptRefused(f"承認の記録が今の checkout と合わない：{problems}")
+    return problems
 
 
-# ---- 本体を走らせる -------------------------------------------------------------------------
+def scan_seed_mentions(git: Git, first: int, last: int) -> list[tuple[str, int]]:
+    """正本の全 branch の文書・設定・コードの中の、範囲の数の出現を (道, 数) で返す（実行の前の照合）。"""
+    git.out("fetch", "--quiet", git.remote, f"+refs/heads/*:refs/remotes/{git.remote}/*", timeout=600)
+    refs = [r for r in git.out("for-each-ref", "--format=%(refname)", f"refs/remotes/{git.remote}").splitlines()
+            if r and not r.endswith("/HEAD")]
+    pattern = r"\b(" + "|".join(str(n) for n in range(first, last + 1)) + r")\b"
+    res = git.run("grep", "-I", "-o", "-E", pattern, *refs, "--", "*.py", "*.json", "*.yaml", "*.yml", "*.md",
+                  "*.toml", "*.txt", "*.csv", timeout=900)
+    if res.returncode not in (0, 1):
+        raise AttemptRefused("seed の範囲の照合を行えない")
+    found = set()
+    for line in res.stdout.decode("utf-8", "replace").splitlines():
+        ref_path, number = line.rsplit(":", 1)
+        _ref, path = ref_path.split(":", 1)
+        found.add((path, int(number)))
+    return sorted(found)
 
-def _load_k4():
-    spec = importlib.util.spec_from_file_location("k4_for_0045_gate", HERE / "k4.py")
+
+def check_seed_mentions(found: list[tuple[str, int]], recheck: dict) -> list[tuple[str, int]]:
+    """承認の known_non_seed_mentions（道と数と理由）にない出現を返す（空なら照合が通る）。"""
+    known = {(m["path"], n) for m in recheck.get("known_non_seed_mentions", []) if m.get("reason")
+             for n in m.get("numbers", [])}
+    return [x for x in found if x not in known]
+
+
+def verify_capacity_record(git: Git, digest: str, gate_approval: dict, limits: Limits) -> list[str]:
+    """関門の前に、容量の確かめが正本で完了し、上限の中だったことを確かめる（ファイルの有無だけで通さない）。"""
+    problems = []
+    try:
+        cap_approval, _ = load_approval(git, "capacity_check")
+    except AttemptRefused:
+        return ["容量の確かめの承認の記録がない"]
+    for key in ("measurement_commit", "environment", "declaration_sha256", "checked_files", "tool_files"):
+        if cap_approval.get(key) != gate_approval.get(key):
+            problems.append(f"容量の確かめと関門の承認の {key} が違う")
+    others = [s for s in ATTEMPT_STATUSES if s != "completed"
+              and git.show("HEAD", f"{ATTEMPTS_REL}/{attempt_name('capacity_check', digest, s)}") is not None]
+    if others:
+        problems.append("容量の確かめに完了のほかの結末がある")
+    raw = git.show("HEAD", f"{ATTEMPTS_REL}/{attempt_name('capacity_check', digest, 'completed')}")
+    if raw is None:
+        return problems + ["容量の確かめの完了の記録が HEAD にない"]
+    try:
+        record = json.loads(raw.decode("utf-8"))
+        public = record["public"]
+        shared = record["shared_attempt_commit"]
+        ok = (record["step"] == "capacity_check" and record["status"] == "completed"
+              and record["declaration_sha256"] == digest and record["declaration_id"] == DECLARATION_ID
+              and public["status"] == "completed" and public["step"] == "capacity_check"
+              and public["declaration_sha256"] == digest
+              and set(public) == {"declaration_sha256", "step", "status", "peak_rss_bytes", "peak_rss_bytes_total",
+                                  "wall_seconds", "sealed_bytes"}
+              and 0 < public["peak_rss_bytes"] <= limits.rss_per_process
+              and 0 < public["peak_rss_bytes_total"] <= limits.rss_total
+              and 0 < public["wall_seconds"] <= limits.wall_seconds and 0 < public["sealed_bytes"] <= limits.disk_bytes)
+        if not ok:
+            problems.append("容量の確かめの完了の記録の中身")
+        tip = git.remote_refs(CLAIM_REF_PREFIX).get(claim_ref("capacity_check", digest))
+        if tip != shared:
+            problems.append("容量の確かめの正本の札の結末が、記録と違う")
+        else:
+            blob = git.run("cat-file", "blob", f"{shared}:attempt.completed.json")
+            claim = git.run("cat-file", "blob", f"{shared}:claim.json")
+            if blob.returncode != 0 or json.loads(blob.stdout) != {k: v for k, v in record.items()
+                                                                     if k != "shared_attempt_commit"}:
+                problems.append("容量の確かめの正本の結末の中身")
+            if claim.returncode != 0 or json.loads(claim.stdout).get("measurement_commit") != \
+                    gate_approval.get("measurement_commit"):
+                problems.append("容量の確かめの札の測定の commit")
+    except (KeyError, TypeError, ValueError, AttributeError):
+        problems.append("容量の確かめの完了の記録の形")
+    return problems
+
+
+# ---- 本体を走らせる（worker の中） ---------------------------------------------------------
+
+def _load_k4(root: Path = ROOT):
+    """K4 の部品を読む。Core（anima_ll）は、その作業木の src から読まれていなければならない（V1 で照合）。"""
+    src = str(root / "src")
+    if sys.path[:1] != [src]:
+        sys.path.insert(0, src)
+    spec = importlib.util.spec_from_file_location("k4_for_0045_gate", root / EXP_REL / "k4.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def core_location_ok(root: Path) -> bool:
+    import anima_ll
+    return (root / "src").resolve() in Path(anima_ll.__file__).resolve().parents
 
 
 def k3_birth_units(k4, decl: dict, seed: int) -> dict:
@@ -366,7 +554,7 @@ def run_body(k4, decl: dict, seed: int, world: str, rule_c: str, k3_units: dict)
     system = k4.build(seed, config="K4", world=world, schedule=schedule, delay=decl["world"]["delay_L"],
                       rule_c=rule_c, respond=True)
     manifest = k4.runtime_manifest(system.app)
-    pulse0 = {"sigma": _normalize(k4.sigma(system)), "weights": k4.connection_weights(system.app),
+    pulse0 = {"sigma": _normalize(k4.sigma(system)), "weights": k4.connection_weights(system.app, manifest),
               "wiring": k4.wiring_of_manifest(manifest), "brain_values": _normalize(k4.brain_values_of_manifest(manifest))}
     k4.advance_to(system.app, decl["bodies"]["pulses"])
     records = system.decider.records
@@ -378,13 +566,18 @@ def run_body(k4, decl: dict, seed: int, world: str, rule_c: str, k3_units: dict)
         "seed": seed, "world": world, "rule_c": rule_c, "roles": system.roles.as_dict(),
         "consequence_receptor": system.world.consequence_receptor, "pulse0": pulse0, "k3_birth_units": k3_units,
         "layer_a": records, "world_final": system.world.export_state(), "receptor_events": k4.receptor_events(system.log),
-        "log_intent_sources": k4.intent_sources(system.log), "audit": k4.audit(system),
+        "log_intents": k4.log_intents(system.log), "audit": k4.audit(system),
         "reached_windows": len(records), "final_pulse": system.pulse,
     })
     return row, record
 
 
 # ---- 有効性の検査（宣言の validity。fail-closed） ------------------------------------------
+
+RULE_PATH = ("world", "rule", "rule_c")
+DESTINATION_PATH = ("world", "rule", "consequence_receptor")
+FORM_ERRORS = (KeyError, TypeError, IndexError, AttributeError, ValueError)
+
 
 def recount_from_layer_a(layer_a, windows, roles=None) -> tuple[dict, list[str]]:
     """層 A の窓ごとの記録から、報告の行の量を独立に計算し直す。記録の欄どうしの食い違いも挙げる（0038 と同じ形）。"""
@@ -408,7 +601,7 @@ def recount_from_layer_a(layer_a, windows, roles=None) -> tuple[dict, list[str]]
         if o not in OUTCOMES:
             problems.append(f"窓 {k}：予期しない結末")
             continue
-        inside = k in bounds and d is not None and bounds[k][0] <= d <= bounds[k][1]
+        inside = k in bounds and isinstance(d, int) and bounds[k][0] <= d <= bounds[k][1]
         if k in bounds and (r.get("open"), r.get("close")) != bounds[k]:
             problems.append(f"窓 {k}：区間が宣言と違う")
         if o in ("A1", "A2"):
@@ -417,24 +610,16 @@ def recount_from_layer_a(layer_a, windows, roles=None) -> tuple[dict, list[str]]
                   and (action_of is None or action_of.get(r["winner_unit"]) == o))
         elif o == "tie":
             ok = inside and r.get("winner_unit") is None and r.get("action") is None and r.get("emit_pulse") is None \
-                and not r.get("emitted")
+                and r.get("emitted") is False
         else:
             ok = all(r.get(x) is None for x in ("winner_unit", "action", "decision_pulse", "emit_pulse")) \
-                and not r.get("emitted")
+                and r.get("emitted") is False
         if not ok:
             problems.append(f"窓 {k}：結末と記録の欄が合わない")
     counts = {"windows": len(layer_a), "decided": outcomes.count("A1") + outcomes.count("A2"),
               "tie": outcomes.count("tie"), "none": outcomes.count("none"),
               "A1_occurred": "A1" in outcomes, "A2_occurred": "A2" in outcomes}
     return counts, problems
-
-
-def _sigma_paths(a, b, k4) -> set[tuple]:
-    return {tuple(p) for p in k4.sigma_diff(a, b)}
-
-
-RULE_PATH = ("world", "rule", "rule_c")
-DESTINATION_PATH = ("world", "rule", "consequence_receptor")
 
 
 def structural_wiring_problems(wiring: list, brain_values: dict) -> list[str]:
@@ -460,27 +645,47 @@ def structural_wiring_problems(wiring: list, brain_values: dict) -> list[str]:
     return problems
 
 
-def _check_pulse0(seed: int, bodies: dict, k4) -> list[str]:
-    """検査 3：同じ seed の 4 本の出生・ID・役・Pulse 0 の状態が同じで、違いは世界の行き先と規則 c だけ。"""
+def _sigma_paths(a, b, k4) -> set[tuple]:
+    return {tuple(p) for p in k4.sigma_diff(a, b)}
+
+
+def _check_pulse0(seed: int, bodies: dict, decl: dict, k4) -> list[str]:
+    """検査 3：4 本の相互の違いが世界の行き先と規則 c だけで、どの本体も Pulse 0 の絶対の条件を満たす。"""
     problems = []
     ref = bodies.get(("W_C", "A1"))
     if ref is None:
         return [f"{seed}：基準の本体（W_C・A1）がない"]
+    roles_want = expected_roles(seed)
+    windows = [list(w) for w in declared_windows(decl)]
+    cues = declared_cues(decl)
+    L = decl["world"]["delay_L"]
     for (world, rule_c), a in sorted(bodies.items()):
-        roles = a.get("roles") or {}
-        if roles != ref.get("roles") or roles.get("result") != "s4":
-            problems.append(f"{seed}/{world}/{rule_c}：役")
+        tag = f"{seed}/{world}/{rule_c}"
+        roles = a.get("roles")
+        if roles != roles_want:
+            problems.append(f"{tag}：役が役の流れの期待と違う")
         allowed = set()
         if world != "W_C":
             allowed.add(DESTINATION_PATH)
         if rule_c != "A1":
             allowed.add(RULE_PATH)
-        if _sigma_paths(ref["pulse0"]["sigma"], a["pulse0"]["sigma"], k4) != allowed:
-            problems.append(f"{seed}/{world}/{rule_c}：Pulse 0 の Σ の違いが宣言と違う")
-        want = roles.get("cue_receptor") if world == "W_C" else roles.get("result_receptor")
-        rule = a["pulse0"]["sigma"]["world"]["rule"]
-        if a.get("consequence_receptor") != want or rule.get("consequence_receptor") != want or rule.get("rule_c") != rule_c:
-            problems.append(f"{seed}/{world}/{rule_c}：世界の行き先か規則 c")
+        s0 = a["pulse0"]["sigma"]
+        if _sigma_paths(ref["pulse0"]["sigma"], s0, k4) != allowed:
+            problems.append(f"{tag}：4 本の Pulse 0 の Σ の違いが宣言と違う")
+        dest = roles_want["cue_receptor"] if world == "W_C" else roles_want["result_receptor"]
+        cue_rows = [[i + 1, "cue", roles_want["cue_receptor"], c, None] for i, c in enumerate(cues)]
+        absolute = (
+            s0["pulse"] == 0 and s0["drives"] == [] and s0["deltas"] == []
+            and s0["interventions"] == {"active": [], "frozen": {}}
+            and s0["world"]["rule"] == {"cue_receptor": roles_want["cue_receptor"], "delay": L, "rule_c": rule_c,
+                                        "respond": True, "multiplicity": "per_reservation", "consequence_receptor": dest}
+            and s0["world"]["pending"] == cue_rows and s0["world"]["reserved"] == cue_rows
+            and s0["world"]["intents"] == [] and s0["world"]["cancelled"] == [] and s0["world"]["realized"] == []
+            and s0["exit"]["windows"] == windows and s0["exit"]["records"] == []
+            and s0["exit"]["action_of"] == {roles_want["source1"]: "A1", roles_want["source2"]: "A2"}
+            and a.get("consequence_receptor") == dest)
+        if not absolute:
+            problems.append(f"{tag}：Pulse 0 の絶対の条件（世界の規則・予定・出口・介入・行き先）")
     return problems
 
 
@@ -492,15 +697,16 @@ def _check_body(a: dict, row: dict | None, decl: dict, expected_wiring: list, ex
     sources = {roles.get("source1"), roles.get("source2")}
     dest = a.get("consequence_receptor")
     source_receptors = {f"receptor.x{u[1:]}" for u in sources if isinstance(u, str)}
-    world_final = a.get("world_final") or {}
-    layer_b = world_final.get("intents", [])
-    audit = a.get("audit") if isinstance(a.get("audit"), dict) else {}
     out: dict[str, list[str]] = {}
+
+    def wf():
+        return a["world_final"]
 
     def v4():
         units0 = a["pulse0"]["sigma"]["units"]
-        return [] if {u: units0.get(u) for u in ("s1", "s2", "s3")} == a.get("k3_birth_units") \
-            else ["s1〜s3 の出生の状態が K3 と違う"]
+        k3 = a["k3_birth_units"]
+        return [] if isinstance(k3, dict) and set(k3) == {"s1", "s2", "s3"} and \
+            all(units0[u] == k3[u] for u in ("s1", "s2", "s3")) else ["s1〜s3 の出生の状態が K3 と違う"]
 
     def v5():
         p = []
@@ -508,19 +714,21 @@ def _check_body(a: dict, row: dict | None, decl: dict, expected_wiring: list, ex
             p.append("配線か脳の値が設計図と違う")
         p += structural_wiring_problems(a["pulse0"]["wiring"], a["pulse0"]["brain_values"])
         if {r[0]: r[4] for r in expected_wiring} != a["pulse0"]["weights"]:
-            p.append("Pulse 0 の重みが設計図の初めの値と違う")
+            p.append("Pulse 0 の全投射の重みが設計図の初めの値と違う")
         return p
 
     def v6():
-        bad = any(r[2] not in sources for r in layer_b) or any(s not in sources for s in a.get("log_intent_sources", []))
+        bad = any(r[2] not in sources for r in wf()["intents"]) or any(r[1] not in sources for r in a["log_intents"])
         return ["源でない Unit の意図"] if bad else []
 
     def v7():
         p = []
         events = [tuple(e) for e in a["receptor_events"]]
-        derived = [(r[0] + L - 1, dest) for r in layer_b if r[3] == a.get("rule_c")]
+        derived = [(r[0] + L - 1, dest) for r in wf()["intents"] if r[3] == a.get("rule_c")]
         if sorted(events) != sorted([(c, roles["cue_receptor"]) for c in cues] + derived):
-            p.append("Receptor の出来事の列が、手がかりと結果の刺激と一致しない")
+            p.append("感覚の出来事の列が、手がかりと結果の刺激とちょうど一致しない")
+        if [e[0] for e in events] != sorted(e[0] for e in events):
+            p.append("感覚の出来事の列の順")
         if any(r in source_receptors for _p, r in events):
             p.append("源の Receptor に出来事がある")
         if a.get("world") == "W_C" and any(r == roles.get("result_receptor") for _p, r in events):
@@ -528,90 +736,112 @@ def _check_body(a: dict, row: dict | None, decl: dict, expected_wiring: list, ex
         return p
 
     def v8():
-        reserved = world_final["reserved"]
+        reserved, realized, intents = wf()["reserved"], wf()["realized"], wf()["intents"]
+        rids = [r[0] for r in reserved]
         consequences = [r for r in reserved if r[1] == "consequence"]
-        want = {r[1]: r[0] for r in layer_b if r[3] == a.get("rule_c")}
-        ok = len(consequences) == len(want) and Counter(r[4] for r in consequences) == Counter(list(want))
+        want = {r[1]: r[0] for r in intents if r[3] == a.get("rule_c")}
+        ok = len(rids) == len(set(rids)) and all(r[1] in ("cue", "consequence") for r in reserved)
+        ok = ok and len(consequences) == len(want) and Counter(r[4] for r in consequences) == Counter(list(want))
         ok = ok and all(r[2] == dest and r[3] == want[r[4]] + L - 1 for r in consequences)
         ok = ok and sorted((r[2], r[3]) for r in reserved if r[1] == "cue") == [(roles["cue_receptor"], c) for c in cues]
-        ok = ok and all(r[1] in ("cue", "consequence") for r in reserved)
-        realized = world_final["realized"]
-        ok = ok and all(n == len(rids) for _p, _r, rids, n in realized)
-        ok = ok and sorted(rid for _p, _r, rids, _n in realized for rid in rids) == sorted(r[0] for r in reserved)
-        ok = ok and all(any(r[0] == rid and r[3] == p and r[2] == rec for r in reserved)
-                        for p, rec, rids, _n in realized for rid in rids)
-        return [] if ok else ["結果の刺激と意図の対応・時刻・行き先・成立"]
+        by_rid = {r[0]: r for r in reserved}
+        realized_rids = [rid for _p, _r, rs, _n in realized for rid in rs]
+        ok = ok and all(n == len(rs) for _p, _r, rs, n in realized)
+        ok = ok and sorted(realized_rids) == sorted(rids)
+        ok = ok and all(by_rid[rid][3] == p and by_rid[rid][2] == rec for p, rec, rs, _n in realized for rid in rs)
+        return [] if ok else ["結果の刺激と意図の一対一・予約の ID・時刻・行き先・成立"]
 
     def v9():
-        return [] if audit.get("ok") is True and audit.get("log_matches_world") is not False else ["CT-E10 の監査が合わない"]
+        """CT-E10 を、保存した層 A・層 B・来歴のログの意図の組から独立に照合し直す（audit の真偽だけに頼らない）。"""
+        layer_a, intents, log = a["layer_a"], wf()["intents"], a["log_intents"]
+        typed = all(isinstance(p, int) and isinstance(d, str) and isinstance(s, str) and isinstance(c, str)
+                    for p, d, s, c in intents)
+        typed = typed and all(isinstance(p, int) and isinstance(s, str) and isinstance(c, str) and isinstance(d, str)
+                              for p, s, c, d in log)
+        ids = [d for _p, d, _s, _c in intents]
+        emitted = [(r["emit_pulse"], r["winner_unit"], r["action"]) for r in layer_a if r["emitted"] is True]
+        carried = [r["window"] for r in layer_a if r["winner_unit"] is not None and r["emitted"] is not True]
+        wins = sum(1 for r in layer_a if r["winner_unit"] is not None)
+        layer_b = [(p, s, c) for p, _d, s, c in intents]
+        ok = (typed and len(ids) == len(set(ids)) and len(set(emitted)) == len(emitted)
+              and Counter(emitted) == Counter(layer_b) and len(layer_b) + len(carried) == wins
+              and sorted(tuple(x) for x in log) == sorted((p, s, c, d) for p, d, s, c in intents))
+        audit = a["audit"]
+        ok = ok and audit["ok"] is True and audit["log_matches_world"] is True
+        return [] if ok else ["層 A・層 B・来歴のログの意図の照合（CT-E10）"]
 
     def v10():
-        counts, sub = recount_from_layer_a(a.get("layer_a"), windows, roles)
-        if sub or a.get("reached_windows") != len(windows) or row is None or \
-                set(row) != {"seed", "world", "rule_c", *REPORT_KEYS} or {k: row.get(k) for k in REPORT_KEYS} != counts:
+        counts, sub = recount_from_layer_a(a["layer_a"], windows, roles)
+        if sub or a["reached_windows"] != len(windows) or row is None or \
+                set(row) != {"seed", "world", "rule_c", *REPORT_KEYS} or {k: row[k] for k in REPORT_KEYS} != counts:
             return ["窓の到達・閉じ方・報告の行"]
         return []
 
     def v11():
-        bad = (audit.get("carried_over_windows") or world_final.get("pending") or world_final.get("cancelled")
-               or a.get("final_pulse") != final_pulse or windows[-1][2] + L != final_pulse)
-        return ["終わりに未処理のものがある"] if bad else []
+        w = wf()
+        carried = [r["window"] for r in a["layer_a"] if r["winner_unit"] is not None and r["emitted"] is not True]
+        ok = (w["pending"] == [] and w["cancelled"] == [] and a["audit"]["carried_over_windows"] == [] and carried == []
+              and a["final_pulse"] == final_pulse and windows[-1][2] + L == final_pulse)
+        return [] if ok else ["終わりに未処理のもの（明示された空と終端）"]
 
     for name, fn in (("V4_birth_prefix", v4), ("V5_wiring_and_brain_values", v5), ("V6_no_nonsource_intent", v6),
                      ("V7_receptor_events", v7), ("V8_consequence_one_to_one", v8), ("V9_ct_e10", v9),
                      ("V10_windows_reached_and_closed", v10), ("V11_nothing_pending_at_end", v11)):
         try:
             problems = fn()
-        except (KeyError, TypeError, IndexError, AttributeError, ValueError):   # 形の崩れた記録も無効にする
-            problems = ["記録の形が崩れている"]
+        except FORM_ERRORS:                # 形の崩れた・欠けた記録も無効にする
+            problems = ["記録の形が崩れている・欄が欠けている"]
         if problems:
             out[name] = problems
     return out
 
 
+def check_seed(seed: int, rows: list[dict], records: list[dict], decl: dict, k4, *, expected_wiring: list,
+               expected_brain_values: dict) -> dict[str, list[str]]:
+    """一つの個体の本体（行と記録）に検査 3〜11 を当てる。行と記録は (seed, 世界, 規則 c) の鍵で対応させる（順に依らない）。"""
+    failed: dict[str, list[str]] = defaultdict(list)
+    key = lambda x: (x.get("seed"), x.get("world"), x.get("rule_c"))   # noqa: E731
+    by_key = {key(a): a for a in records if isinstance(a, dict)}
+    rows_by_key = {key(r): r for r in rows if isinstance(r, dict)}
+    try:
+        failed["V3_same_birth_and_pulse0"] += _check_pulse0(
+            seed, {(w, c): a for (_s, w, c), a in by_key.items()}, decl, k4)
+    except FORM_ERRORS:
+        failed["V3_same_birth_and_pulse0"].append(f"{seed}：記録の形が崩れている・欄が欠けている")
+    for k, a in sorted(by_key.items(), key=lambda kv: str(kv[0])):
+        tag = "/".join(str(x) for x in k)
+        for name, problems in _check_body(a, rows_by_key.get(k), decl, expected_wiring, expected_brain_values).items():
+            failed[name] += [f"{tag}：{p}" for p in problems]
+    return {k: v for k, v in failed.items() if v}
+
+
 def check_validity(rows: list[dict], records: list[dict], decl: dict, seeds, k4, *,
                    expected_wiring: list, expected_brain_values: dict,
-                   files_now: dict[str, str] | None = None, files_expected: dict[str, str] | None = None) -> dict:
-    """検査 1〜11（宣言の validity.checks の順）。どれかが合わなければ無効。返すのは合わなかった検査の名と、封印する詳細。"""
+                   identity_problems: list[str] | None = None) -> dict:
+    """検査 1〜11（宣言の validity.checks の順）をまとめて当てる（契約テストと、記録を手放さない形の確かめ用）。"""
     failed: dict[str, list[str]] = defaultdict(list)
-
-    # 1：五つのファイル・道具の同一性（走らせる前に照合し、終わりにもう一度照合する）
-    if files_now is not None and files_now != files_expected:
-        failed["V1_identity"].append("走らせている間に、照合したファイルの SHA-256 が変わった")
-
-    # 2：本体の集合（重複・欠落・範囲外がなく、行と記録が同じ順で対応する）
-    expected = declared_bodies(decl, seeds)
-    row_keys = [(r.get("seed"), r.get("world"), r.get("rule_c")) if isinstance(r, dict) else None for r in rows]
-    rec_keys = [(a.get("seed"), a.get("world"), a.get("rule_c")) if isinstance(a, dict) else None for a in records]
-    if Counter(row_keys) != expected or Counter(rec_keys) != expected or row_keys != rec_keys:
-        failed["V2_body_set"].append("本体の (seed, 世界, 規則 c) が、宣言の集合とちょうど一致しない")
-
-    # 3：同じ seed の 4 本
-    by_seed: dict = defaultdict(dict)
-    for a in records:
-        if isinstance(a, dict):
-            by_seed[a.get("seed")][(a.get("world"), a.get("rule_c"))] = a
-    for seed, bodies in by_seed.items():
-        try:
-            failed["V3_same_birth_and_pulse0"] += _check_pulse0(seed, bodies, k4)
-        except (KeyError, TypeError, IndexError, AttributeError, ValueError):
-            failed["V3_same_birth_and_pulse0"].append(f"{seed}：記録の形が崩れている")
-
-    # 4〜11：本体ごと
-    rows_by_key = {k: r for k, r in zip(row_keys, rows)}
-    for key, a in zip(rec_keys, records):
-        if not isinstance(a, dict):
-            failed["V2_body_set"].append("記録が辞書でない")
-            continue
-        tag = "/".join(str(x) for x in key)
-        for name, problems in _check_body(a, rows_by_key.get(key), decl, expected_wiring, expected_brain_values).items():
-            failed[name] += [f"{tag}：{p}" for p in problems]
-
+    failed["V1_identity"] += list(identity_problems or [])
+    failed["V2_body_set"] += body_set_problems(rows, records, decl, seeds)
+    for seed in seeds:
+        sub_rows = [r for r in rows if isinstance(r, dict) and r.get("seed") == seed]
+        sub_recs = [a for a in records if isinstance(a, dict) and a.get("seed") == seed]
+        for name, problems in check_seed(seed, sub_rows, sub_recs, decl, k4, expected_wiring=expected_wiring,
+                                         expected_brain_values=expected_brain_values).items():
+            failed[name] += problems
     names = [c for c in CHECK_IDS if failed.get(c)]
     return {"valid": not names, "failed_checks": names, "details": {k: failed[k] for k in names}}
 
 
-# ---- 評価（宣言の evaluation） ----------------------------------------------------------------
+def body_set_problems(rows: list, records: list, decl: dict, seeds) -> list[str]:
+    """検査 2：行と記録の (seed, 世界, 規則 c) が、それぞれ宣言の集合とちょうど一致する（順に依らない）。"""
+    expected = declared_bodies(decl, seeds)
+    key = lambda x: (x.get("seed"), x.get("world"), x.get("rule_c")) if isinstance(x, dict) else None   # noqa: E731
+    if Counter(key(r) for r in rows) != expected or Counter(key(a) for a in records) != expected:
+        return ["本体の (seed, 世界, 規則 c) が、宣言の集合とちょうど一致しない（重複・欠落・範囲外）"]
+    return []
+
+
+# ---- 評価（宣言の evaluation。関門で有効なときだけ） ------------------------------------------
 
 def body_feasible(row: dict, q: Fraction) -> bool:
     """同じ本体で「決まった窓が q 以上（50 窓で 10 以上）」かつ「A1 と A2 の両方が出た」。"""
@@ -645,9 +875,12 @@ def public_report(step: str, digest: str, status: str, *, evaluation: dict | Non
             raise ValueError("失敗の区分")
         out["category"] = category
         return out
+    if status not in ("completed", "invalid"):
+        raise ValueError("状態")
     if step == "capacity_check":
         if status == "completed":
-            out.update({k: resources[k] for k in ("peak_rss_bytes", "wall_seconds", "sealed_bytes")})
+            out.update({k: resources[k] for k in ("peak_rss_bytes", "peak_rss_bytes_total", "wall_seconds",
+                                                  "sealed_bytes")})
         return out
     if status == "invalid":
         out["failed_checks"] = [c for c in CHECK_IDS if c in (failed_checks or [])]
@@ -657,13 +890,14 @@ def public_report(step: str, digest: str, status: str, *, evaluation: dict | Non
     return out
 
 
-# ---- 封印と資源 ----------------------------------------------------------------------------
+# ---- worker（fork した子のプロセス） ----------------------------------------------------------
 
 @dataclass
 class Sealed:
-    """作業木の外の封印の場所。ファイルは O_EXCL・0o400 で書き、上書きも削除もしない。"""
+    """作業木の外の封印の場所。ファイルは O_EXCL・0o400 で書き、上書きも削除もしない。書く前に総量の上限を確かめる。"""
 
     path: Path
+    limit: int
     written: dict[str, str] = field(default_factory=dict)
 
     def open(self) -> "Sealed":
@@ -672,232 +906,394 @@ class Sealed:
         return self
 
     def write(self, name: str, data) -> None:
-        self.written[name] = write_exclusive(self.path / name, data, mode=0o400)
-
-    def size(self) -> int:
-        return sum((self.path / n).stat().st_size for n in self.written)
+        raw = data if isinstance(data, bytes) else _json_bytes(data)
+        if dir_bytes(self.path) + len(raw) > self.limit:
+            raise ResourceLimitExceeded("封印の記録の上限")
+        self.written[name] = write_exclusive(self.path / name, raw, mode=0o400)
 
     def digest(self) -> str:
         """封印した全ファイルの (名前, SHA-256) の列の SHA-256（数を外に出さずに、改変を後で検出する）。"""
-        return hashlib.sha256(json.dumps(sorted(self.written.items())).encode("utf-8")).hexdigest()
+        found = {p.name: sha256_file(p) for p in sorted(self.path.iterdir()) if p.is_file()}
+        return hashlib.sha256(json.dumps(sorted(found.items())).encode("utf-8")).hexdigest()
 
 
-@dataclass
-class Limits:
-    rss_bytes: int = 2 * 1024 ** 3
-    sealed_bytes: int = 200 * 1000 ** 2
-    wall_seconds: float = 30 * 60
+def worker(step: str, decl: dict, seeds, sealed: Sealed, ctx: "Context", expected_identity: dict) -> None:
+    """測定の本体：本体を走らせて封印し、個体ごとに検査して記録を手放し、最後に結果を封印に書く。"""
+    k4 = ctx.load_k4(ctx.root)
+    identity_problems = []
+    if not core_location_ok(ctx.root):
+        identity_problems.append("Core（anima_ll）がこの作業木の src から読まれていない")
+    expected = k4.expected_manifest("K4")
+    expected_wiring = k4.wiring_of_manifest(expected)
+    expected_values = _normalize(k4.brain_values_of_manifest(expected))
+    rows, keys, failed = [], [], defaultdict(list)
+    for seed in seeds:
+        k3_units = ctx.k3_birth_units(k4, decl, seed)
+        seed_rows, seed_records = [], []
+        for body in decl["bodies"]["per_individual"]:
+            row, record = ctx.run_body(k4, decl, seed, body["world"], body["rule_c"], k3_units)
+            sealed.write(f"body_{seed}_{body['world']}_{body['rule_c']}.json", record)
+            full = {"seed": seed, "world": body["world"], "rule_c": body["rule_c"], **row}
+            seed_rows.append(full)
+            seed_records.append(record)
+        for name, problems in check_seed(seed, seed_rows, seed_records, decl, k4, expected_wiring=expected_wiring,
+                                         expected_brain_values=expected_values).items():
+            failed[name] += problems
+        rows += seed_rows
+        keys += [{"seed": a.get("seed"), "world": a.get("world"), "rule_c": a.get("rule_c")} for a in seed_records]
+        del seed_records                                   # 記録は個体ごとに手放す（全記録を持ち続けない）
+    now_identity = {"checked_files": {n: sha256_file(ctx.root / rel) for n, (rel, _d) in ctx.checked_files.items()},
+                    "tool_files": tool_file_hashes(ctx.root), "environment": current_environment()}
+    if now_identity != expected_identity:
+        identity_problems.append("走らせている間に、照合したファイル・道具・環境が変わった")
+    failed["V1_identity"] += identity_problems
+    failed["V2_body_set"] += body_set_problems(rows, keys, decl, seeds)
+    names = [c for c in CHECK_IDS if failed.get(c)]
+    valid = not names
+    evaluation = evaluate(rows, decl, seeds) if (step == "gate" and valid) else None   # 容量の確かめでは評価しない
+    sealed.write("worker_result.json", {"status": "valid" if valid else "invalid", "failed_checks": names,
+                                         "details": {k: failed[k] for k in names}, "rows": rows,
+                                         "evaluation": evaluation})
 
-    @classmethod
-    def from_declaration(cls, decl: dict) -> "Limits":
-        r = decl["resource_limits"]
-        per_process = min(r["memory_per_process_gib"], r["memory_total_all_processes_gib"])
-        return cls(rss_bytes=per_process * 1024 ** 3, sealed_bytes=r["disk_mb"] * 1000 ** 2,
-                   wall_seconds=r["wall_time_minutes"] * 60)
+
+def _worker_child(step, decl, seeds, sealed: Sealed, ctx, expected_identity, log_path: Path) -> None:
+    """fork した子の入口。標準出力・標準エラーを封印の場所のログに向け、OS の上限を置き、終わったら os._exit で抜ける。"""
+    code = 4
+    try:
+        os.setpgid(0, 0)
+        fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.dup2(fd, 1)
+        os.dup2(fd, 2)
+        os.close(fd)
+        sys.stdout = os.fdopen(1, "w", closefd=False)
+        sys.stderr = os.fdopen(2, "w", closefd=False)
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGXFSZ, signal.SIG_IGN)       # 上限を超える書き込みは OSError（EFBIG）にする
+        resource.setrlimit(resource.RLIMIT_FSIZE, (sealed.limit, sealed.limit))
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        worker(step, decl, seeds, sealed, ctx, expected_identity)
+        code = 0
+    except BaseException as exc:          # noqa: BLE001 — 子の中の例外は、封印した技術の記録にだけ書く
+        category = "resource_limit" if isinstance(exc, (ResourceLimitExceeded, MemoryError)) or \
+            getattr(exc, "errno", None) == 27 else "exception"         # 27 ＝ EFBIG
+        code = 3 if category == "resource_limit" else 4
+        try:
+            sealed.write("worker_failure.json", {"category": category, "error": repr(exc),
+                                                  "traceback": traceback.format_exc(limit=12)})
+        except BaseException:             # noqa: BLE001
+            pass
+    finally:
+        try:
+            sys.stdout.flush()
+            sys.stderr.flush()
+        finally:
+            os._exit(code)
 
 
-def peak_rss_bytes() -> int:
+def _proc_group(pgid: int) -> list[int]:
+    pids = []
+    for entry in os.listdir("/proc"):
+        if entry.isdigit():
+            try:
+                stat = Path(f"/proc/{entry}/stat").read_text()
+                fields = stat[stat.rindex(")") + 2:].split()
+                if int(fields[2]) == pgid:
+                    pids.append(int(entry))
+            except (OSError, ValueError, IndexError):
+                continue
+    return pids
+
+
+def _status_kib(pid: int, key: str) -> int:
+    try:
+        for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+            if line.startswith(key + ":"):
+                return int(line.split()[1])
+    except (OSError, ValueError):
+        pass
+    return 0
+
+
+def group_memory(pgid: int) -> tuple[int, int]:
+    """worker の群れ（同じプロセスグループ）の (各プロセスの VmHWM の最大, VmRSS の和) をバイトで返す。"""
+    pids = _proc_group(pgid)
+    peak = max((_status_kib(p, "VmHWM") for p in pids), default=0) * 1024
+    total = sum(_status_kib(p, "VmRSS") for p in pids) * 1024
+    return peak, total
+
+
+def self_peak_bytes() -> int:
     return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024      # Linux は KiB
 
 
-def _alarm(_signum, _frame):
-    raise ResourceLimitExceeded("時間の上限")
+def children_peak_bytes() -> int:
+    return resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss * 1024
 
 
-# ---- 走らせる段 -------------------------------------------------------------------------------
+@dataclass
+class Monitored:
+    status: str                       # finished / killed_limit / died
+    exit_code: int | None
+    signal_number: int | None
+    worker_peak: int
+    reason: str = ""
+
+
+def run_worker_monitored(step, decl, seeds, sealed: Sealed, ctx: "Context", expected_identity: dict,
+                         limits: Limits, deadline: float) -> Monitored:
+    """worker を fork し、群れの RSS・封印の大きさ・時間を見張る。上限を超えたら群れを SIGKILL で止める。"""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    log_path = sealed.path / "worker_output.log"
+    pid = os.fork()
+    if pid == 0:
+        _worker_child(step, decl, seeds, sealed, ctx, expected_identity, log_path)
+    peak_seen, reason = 0, ""
+    try:
+        while True:
+            done, status, usage = os.wait4(pid, os.WNOHANG)
+            if done == pid:
+                worker_peak = max(usage.ru_maxrss * 1024, peak_seen)
+                if os.WIFSIGNALED(status):
+                    return Monitored("died", None, os.WTERMSIG(status), worker_peak)
+                return Monitored("finished", os.WEXITSTATUS(status), None, worker_peak)
+            peak, total = group_memory(pid)
+            peak_seen = max(peak_seen, peak)
+            if ctx.poll_hook is not None:
+                ctx.poll_hook()
+            if peak > limits.rss_per_process:
+                reason = "worker の群れのプロセスの RSS"
+            elif total + self_peak_bytes() > limits.rss_total:
+                reason = "全プロセスの RSS の和"
+            elif dir_bytes(sealed.path) > limits.disk_bytes:
+                reason = "封印の記録の大きさ"
+            elif ctx.clock() > deadline:
+                reason = "時間"
+            if reason:
+                _kill_group(pid)
+                _, status, usage = os.wait4(pid, 0)
+                return Monitored("killed_limit", None, signal.SIGKILL, max(usage.ru_maxrss * 1024, peak_seen), reason)
+            time.sleep(ctx.poll_seconds)
+    except BaseException:
+        _kill_group(pid)
+        try:
+            os.wait4(pid, 0)
+        except ChildProcessError:
+            pass
+        raise
+
+
+def _kill_group(pgid: int) -> None:
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+# ---- 走らせる段（supervisor） ------------------------------------------------------------------
 
 @dataclass
 class Context:
-    """走らせる段の部品（契約テストは、ここを差し替えて、seed に触れずに論理を確かめる）。"""
+    """走らせる段の部品。契約テストは、ここを差し替えて、seed に触れずに論理を確かめる（コマンドの口からは差し替えられない）。"""
 
     git: Git
-    attempts_dir: Path = ATTEMPTS_DIR
     root: Path = ROOT
+    attempts_dir: Path = ATTEMPTS_DIR
     checked_files: dict = field(default_factory=lambda: dict(CHECKED_FILES))
+    canonical: Callable[[Git], None] = canonical_check
+    seed_scan: Callable[[Git, int, int], list] = scan_seed_mentions
     load_k4: Callable = _load_k4
     run_body: Callable = run_body
     k3_birth_units: Callable = k3_birth_units
-    peak_rss: Callable[[], int] = peak_rss_bytes
     clock: Callable[[], float] = time.monotonic
-    use_alarm: bool = True
+    poll_seconds: float = POLL_SECONDS
+    poll_hook: Callable[[], None] | None = None
 
 
-def preflight(step: str, digest: str, out_dir: Path, ctx: Context) -> None:
-    """札を作る前の点検。どれかに当たれば、札を使わずに止める（既存のファイルを消して回避しない）。"""
-    problems = []
-    root = ctx.root.resolve()
-    out = out_dir.resolve()
-    if out == root or root in out.parents:
-        problems.append("--out は作業木の外に置く（封印の記録を作業木に入れない）")
-    if out.exists() and any(out.iterdir()):
-        problems.append(f"{out_dir} に前のファイルがある")
-    if (ctx.attempts_dir / claim_name(step, digest)).exists() or \
-            any((ctx.attempts_dir / attempt_name(step, digest, s)).exists() for s in ("completed", "invalid", "failed")):
-        problems.append("この段の手元の札か結末がもうある")
-    if ctx.git.remote_ref_exists(claim_ref(step, digest)):
-        problems.append("この段の共有の札が origin にもうある（別の計算機・別の checkout でも走らせない）")
-    if problems:
-        raise AttemptRefused("走らせる前の点検で止めた（札は使っていない）：" + "; ".join(problems))
+@dataclass
+class Outcome:
+    status: str                    # completed / invalid / failed / unconfirmed
+    public: dict | None
+    exit_code: int
 
 
-def claim(step: str, digest: str, head: str, out_dir: Path, ctx: Context, files: dict, tools: dict) -> str:
-    """共有の札（origin の ref）を強制なしの push で作り、続けて手元の札を O_EXCL で作る。どちらかがあれば走らない。"""
-    payload = {"declaration_sha256": digest, "step": step, "status": "started", "started_at": _now(),
-               "head": head, "checked_files": files, "tool_files": tools, "environment": current_environment(),
-               "host": platform.node(), "checkout": str(ctx.root), "out_dir": str(out_dir), "pid": os.getpid()}
-    commit = ctx.git.commit_files({"claim.json": _json_bytes(payload)}, head, f"claim 0045 {step} {digest[:16]}")
-    if not ctx.git.push_new(commit, claim_ref(step, digest)):
-        raise AttemptRefused("共有の札を作れなかった（origin にもうあるか、push できない）。走らせない")
-    try:
-        write_exclusive(ctx.attempts_dir / claim_name(step, digest), {**payload, "shared_claim_commit": commit})
-    except FileExistsError as exc:
-        raise AttemptRefused("手元の札がもうある。走らせない") from exc
-    return commit
+EXIT_DONE, EXIT_REFUSED, EXIT_INVALID, EXIT_FAILED, EXIT_UNCONFIRMED = 0, 2, 3, 4, 5
 
 
-def finish_attempt(step: str, digest: str, status: str, public: dict, seal: str | None, ctx: Context,
-                   claim_commit: str) -> Path:
-    """結末を共有の札の上に push し（早送り）、手元にも O_EXCL で書く。公開するのは public と封印の SHA-256 だけ。"""
-    record = {"declaration_sha256": digest, "step": step, "status": status, "recorded_at": _now(),
-              "public": public, "sealed_sha256": seal}
-    commit = None
-    try:                                   # 共有の結末が書けなくても、手元の結末は必ず残す（例外で結末を失わない）
-        claim_blob = ctx.git.run("cat-file", "blob", f"{claim_commit}:claim.json").stdout
-        candidate = ctx.git.commit_files({"claim.json": claim_blob, f"attempt.{status}.json": _json_bytes(record)},
-                                         claim_commit, f"attempt 0045 {step} {digest[:16]} {status}")
-        commit = candidate if ctx.git.push_new(candidate, claim_ref(step, digest)) else None
-    except Exception:                      # noqa: BLE001
-        commit = None
-    path = ctx.attempts_dir / attempt_name(step, digest, status)
-    write_exclusive(path, {**record, "shared_attempt_commit": commit})
-    return path
-
-
-def run_step(step: str, decl: dict, fixed: dict, digest: str, out_dir: Path, ctx: Context) -> dict:
-    """順序：形 → ハッシュ → 承認の記録・checkout・環境・道具 → 点検 → 札（共有・手元）→ 本体（封印）→ 有効性 → 評価 → 結末。
-
-    札の後の例外は、封印した技術の記録と「失敗」の結末を残して AttemptFailed で終わる（中身を公開しない）。
-    札の前の例外（AttemptRefused・DeclarationMismatch・ValueError）は seed に触れていない。
-    """
+def prepare(step: str, decl: dict, fixed: dict, digest: str, out_dir: Path, ctx: Context) -> dict:
+    """札の前のすべての照合。どれかに当たれば AttemptRefused（seed に触れない・札を作らない）。"""
     check_supported(decl)
     seeds = step_seeds(step, decl, fixed)
     files = check_files(ctx.root, ctx.checked_files)
     if files["declaration"] != digest:
         raise DeclarationMismatch("渡された宣言のハッシュが、照合したファイルと違う")
+    ctx.canonical(ctx.git)
     head = ctx.git.check_checkout()
     tools = tool_file_hashes(ctx.root)
-    approval = load_approval(ctx.git, step)
-    check_approval(approval, step=step, digest=digest, files=files, tools=tools, environment=current_environment(),
-                   seeds=seeds, git=ctx.git)
-    preflight(step, digest, out_dir, ctx)
-    claim_commit = claim(step, digest, head, out_dir, ctx, files, tools)   # ここから先は、この段では二度と走らない
-
+    environment = current_environment()
+    approval, approval_sha = load_approval(ctx.git, step)
+    problems = check_approval(approval, step=step, digest=digest, files=files, tools=tools, environment=environment,
+                              seeds=seeds, git=ctx.git, head=head)
     limits = Limits.from_declaration(decl)
-    sealed = Sealed(out_dir / "sealed")
+    if step == "gate":
+        problems += verify_capacity_record(ctx.git, digest, approval, limits)
+    if problems:
+        raise AttemptRefused(f"承認の記録・正本の記録が合わない：{problems}")
+    unknown = check_seed_mentions(ctx.seed_scan(ctx.git, seeds[0], seeds[-1]), approval["seed_recheck"])
+    if unknown:
+        raise AttemptRefused(f"seed の範囲の照合で、承認にない出現がある：{sorted({p for p, _n in unknown})}")
+    # 点検：作業木の外の空の出力先、手元・main・正本のどこにも、この段の札と結末がない
+    root, out = ctx.root.resolve(), out_dir.resolve()
+    if out == root or root in out.parents:
+        raise AttemptRefused("--out は作業木の外に置く")
+    if out.exists() and any(out.iterdir()):
+        raise AttemptRefused("--out に前のファイルがある")
+    names = [claim_name(step, digest)] + [attempt_name(step, digest, s) for s in ATTEMPT_STATUSES]
+    if any((ctx.attempts_dir / n).exists() or ctx.git.show("HEAD", f"{ATTEMPTS_REL}/{n}") is not None for n in names):
+        raise AttemptRefused("この段の札か結末が、手元か main にもうある")
+    if any(f"/{step}/{digest}" in ref for ref in ctx.git.remote_refs(CLAIM_REF_PREFIX)):
+        raise AttemptRefused("この段の共有の札が正本にもうある（別の計算機・別の checkout でも走らせない）")
+    return {"seeds": seeds, "files": files, "tools": tools, "environment": environment, "head": head,
+            "approval": approval, "approval_sha256": approval_sha, "limits": limits}
+
+
+def run_step(step: str, decl: dict, fixed: dict, digest: str, out_dir: Path, ctx: Context) -> Outcome:
+    """照合 → 共有の札 → 手元の札 → worker（見張り）→ 資源の再確認 → 正本への結末（比較と交換）→ 手元の記録と公開。"""
+    prep = prepare(step, decl, fixed, digest, out_dir, ctx)
+    limits: Limits = prep["limits"]
+    payload = {"declaration_id": DECLARATION_ID, "declaration_sha256": digest, "step": step, "status": "started",
+               "started_at": _now(), "measurement_commit": prep["approval"]["measurement_commit"],
+               "head": prep["head"], "approval_sha256": prep["approval_sha256"], "go": prep["approval"]["go"],
+               "checked_files": prep["files"], "tool_files": prep["tools"], "environment": prep["environment"]}
+    ref = claim_ref(step, digest)
+    claim_commit = ctx.git.commit_files({"claim.json": _json_bytes(payload)}, prep["head"],
+                                        f"claim 0045 {step} {digest}")
+    if not ctx.git.push_create(claim_commit, ref):
+        raise AttemptRefused("共有の札を正本に作れなかった（既にあるか、書けない）。走らせない")
+    # ここから先は、この段の一度だけの試み。どの経路でも結末を一つだけ残し、例外を外に出さない
     start = ctx.clock()
-    rows, records = [], []
-    installed, old_handler = False, None
+    sealed = Sealed(out_dir / "sealed", limits.disk_bytes)
     try:
+        write_exclusive(ctx.attempts_dir / claim_name(step, digest), {**payload, "shared_claim_commit": claim_commit})
         sealed.open()
-        if ctx.use_alarm:
-            old_handler = signal.signal(signal.SIGALRM, _alarm)
-            installed = True
-            signal.setitimer(signal.ITIMER_REAL, limits.wall_seconds)
-        k4 = ctx.load_k4()
-        for seed in seeds:
-            k3_units = ctx.k3_birth_units(k4, decl, seed)
-            for body in decl["bodies"]["per_individual"]:
-                row, record = ctx.run_body(k4, decl, seed, body["world"], body["rule_c"], k3_units)
-                sealed.write(f"body_{seed}_{body['world']}_{body['rule_c']}.json", record)
-                rows.append({"seed": seed, "world": body["world"], "rule_c": body["rule_c"], **row})
-                records.append(record)
-                if ctx.peak_rss() > limits.rss_bytes or sealed.size() > limits.sealed_bytes or \
-                        ctx.clock() - start > limits.wall_seconds:
-                    raise ResourceLimitExceeded("資源の上限")
-        expected = k4.expected_manifest("K4")
-        validity = check_validity(rows, records, decl, seeds, k4,
-                                  expected_wiring=k4.wiring_of_manifest(expected),
-                                  expected_brain_values=_normalize(k4.brain_values_of_manifest(expected)),
-                                  files_now={**check_files_quiet(ctx.root, ctx.checked_files), **tool_file_hashes(ctx.root)},
-                                  files_expected={**files, **tools})
-        evaluation = evaluate(rows, decl, seeds) if validity["valid"] else None
-        status = "completed" if validity["valid"] else "invalid"
-        wall = ctx.clock() - start
-        sealed.write("sealed_report.json", {"validity": validity, "per_body": rows, "evaluation": evaluation,
-                                            "wall_seconds": wall, "peak_rss_bytes": ctx.peak_rss()})
-        if ctx.use_alarm:
-            signal.setitimer(signal.ITIMER_REAL, 0)
+        expected_identity = {"checked_files": prep["files"], "tool_files": prep["tools"],
+                             "environment": prep["environment"]}
+        deadline = start + limits.wall_seconds - limits.finalize_seconds
+        mon = run_worker_monitored(step, decl, prep["seeds"], sealed, ctx, expected_identity, limits, deadline)
+        elapsed = ctx.clock() - start
+        log = sealed.path / "worker_output.log"
+        if log.exists():
+            os.chmod(log, 0o400)
+        resources = {"peak_rss_bytes": max(mon.worker_peak, self_peak_bytes()),
+                     "peak_rss_bytes_total": self_peak_bytes() + max(mon.worker_peak, children_peak_bytes()),
+                     "wall_seconds": round(elapsed, 3), "sealed_bytes": dir_bytes(sealed.path)}
+        over = (resources["peak_rss_bytes"] > limits.rss_per_process
+                or resources["peak_rss_bytes_total"] > limits.rss_total
+                or resources["sealed_bytes"] > limits.disk_bytes or ctx.clock() > deadline)
+        if mon.status == "killed_limit" or (mon.status == "finished" and mon.exit_code == 3) or over:
+            return _finish_failed(step, digest, "resource_limit", sealed, ctx, claim_commit, ref,
+                                  {"monitor": mon.__dict__, "resources": resources})
+        if mon.status != "finished" or mon.exit_code != 0:
+            return _finish_failed(step, digest, "exception", sealed, ctx, claim_commit, ref,
+                                  {"monitor": mon.__dict__})
+        result = json.loads((sealed.path / "worker_result.json").read_text(encoding="utf-8"))
+        status = "completed" if result["status"] == "valid" else "invalid"
         if step == "capacity_check":
-            # 容量の確かめは資源だけを出す。有効性の詳細・評価は封印した中にだけある。無効なら「invalid」の状態だけを出し、
-            # 資源の量も検査の名も出さない（関門の承認には容量の確かめの completed が要る）
-            public = public_report(step, digest, status, resources={
-                "peak_rss_bytes": ctx.peak_rss(), "wall_seconds": round(wall, 3), "sealed_bytes": sealed.size()})
+            public = public_report(step, digest, status, resources=resources)
         else:
-            public = public_report(step, digest, status, evaluation=evaluation, failed_checks=validity["failed_checks"])
-        write_exclusive(out_dir / "public_report.json", public)
-    except BaseException as exc:          # noqa: BLE001 — どの例外でも封印した技術の記録と「失敗」の結末を残す
-        if ctx.use_alarm:
-            signal.setitimer(signal.ITIMER_REAL, 0)
-        category = "resource_limit" if isinstance(exc, (ResourceLimitExceeded, MemoryError)) else "exception"
-        try:
-            sealed.write("technical_failure.json", {"category": category, "error": repr(exc),
-                                                    "traceback": traceback.format_exc(limit=8),
-                                                    "finished_bodies": len(rows), "wall_seconds": ctx.clock() - start,
-                                                    "peak_rss_bytes": ctx.peak_rss()})
-        except Exception:                 # noqa: BLE001 — 封印に書けなくても、失敗の結末は残す
-            pass
-        finish_attempt(step, digest, "failed", public_report(step, digest, "failed", category=category),
-                       sealed.digest() if sealed.written else None, ctx, claim_commit)
-        if isinstance(exc, KeyboardInterrupt):
-            raise
-        raise AttemptFailed(category) from None
-    finally:
-        if installed:
-            signal.signal(signal.SIGALRM, old_handler if old_handler is not None else signal.SIG_DFL)
+            public = public_report(step, digest, status, evaluation=result["evaluation"],
+                                   failed_checks=result["failed_checks"])
+        return _finish(step, digest, status, public, sealed, ctx, claim_commit, ref)
+    except BaseException as exc:          # noqa: BLE001 — 札の後の例外（中断を含む）は失敗として結末を残す
+        return _finish_failed(step, digest, "exception", sealed, ctx, claim_commit, ref,
+                              {"supervisor_error": repr(exc), "traceback": traceback.format_exc(limit=12)})
+
+
+def _seal_quietly(sealed: Sealed, name: str, data) -> None:
     try:
-        finish_attempt(step, digest, status, public, sealed.digest(), ctx, claim_commit)
-    except Exception as exc:              # noqa: BLE001 — 手元の結末が書けないのは失敗（中身は封印）
-        sealed.write("technical_failure_after_report.json", {"error": repr(exc)})
-        raise AttemptFailed("exception") from None
-    return public
+        if not sealed.path.exists():
+            sealed.open()
+        if name not in sealed.written and not (sealed.path / name).exists():
+            write_exclusive(sealed.path / name, data, mode=0o400)
+    except BaseException:                 # noqa: BLE001
+        pass
 
 
-def check_files_quiet(root: Path, expected: dict) -> dict[str, str]:
-    """終わりの照合用：例外を投げずに今の SHA-256 を返す。"""
-    return {name: sha256_file(root / rel) for name, (rel, _d) in expected.items()}
+def _finish_failed(step, digest, category, sealed, ctx, claim_commit, ref, technical) -> Outcome:
+    _seal_quietly(sealed, "supervisor_failure.json", {"category": category, **technical})
+    return _finish(step, digest, "failed", public_report(step, digest, "failed", category=category), sealed, ctx,
+                   claim_commit, ref)
 
 
-EXIT_DONE, EXIT_REFUSED, EXIT_INVALID, EXIT_FAILED = 0, 2, 3, 4
+def _finish(step, digest, status, public, sealed, ctx, claim_commit, ref) -> Outcome:
+    """結末を正本の札に比較と交換で書き、書けたときだけ手元に記録して公開する。書けなければ「未確定」（合否を出さない）。"""
+    try:
+        seal = sealed.digest() if sealed.path.exists() else None
+    except BaseException:                 # noqa: BLE001
+        seal = None
+    record = {"declaration_id": DECLARATION_ID, "declaration_sha256": digest, "step": step, "status": status,
+              "recorded_at": _now(), "public": public, "sealed_sha256": seal}
+    shared = None
+    try:
+        claim_blob = ctx.git.run("cat-file", "blob", f"{claim_commit}:claim.json").stdout
+        candidate = ctx.git.commit_files({"claim.json": claim_blob, f"attempt.{status}.json": _json_bytes(record)},
+                                         claim_commit, f"attempt 0045 {step} {digest} {status}")
+        if ctx.git.push_update(candidate, ref, claim_commit):
+            shared = candidate
+    except BaseException:                 # noqa: BLE001
+        shared = None
+    if shared is None:
+        try:
+            write_exclusive(ctx.attempts_dir / attempt_name(step, digest, "unconfirmed"),
+                            {"declaration_id": DECLARATION_ID, "declaration_sha256": digest, "step": step,
+                             "status": "unconfirmed", "recorded_at": _now(), "sealed_sha256": seal,
+                             "note": "正本に結末を書けなかった。独立審査が封印した結果から扱う。走らせ直さない"})
+        except BaseException:             # noqa: BLE001
+            pass
+        return Outcome("unconfirmed", None, EXIT_UNCONFIRMED)
+    try:
+        write_exclusive(ctx.attempts_dir / attempt_name(step, digest, status), {**record, "shared_attempt_commit": shared})
+        if status != "failed":
+            write_exclusive(sealed.path.parent / "public_report.json", public)
+    except BaseException:                 # noqa: BLE001 — 正本の結末が確定しているので、公開は正本の結末に従う
+        pass
+    code = {"completed": EXIT_DONE, "invalid": EXIT_INVALID, "failed": EXIT_FAILED}[status]
+    return Outcome(status, public, code)
 
 
 def main(argv: list[str] | None = None, *, ctx: Context | None = None,
          declaration: Path = DECLARATION, expected_sha256: str | None = DECLARATION_SHA256) -> int:
-    """終了の値：0 ＝ 有効に完走（関門の合否は公開の報告の pass。不合格も 0）、2 ＝ 走らせない、3 ＝ 無効、4 ＝ 失敗。
+    """終了の値：0 ＝ 有効に完走（関門の不合格も 0）、2 ＝ 走らせない（札の前）、3 ＝ 無効、4 ＝ 失敗、5 ＝ 未確定。
 
-    標準出力に出すのは、公開の報告だけ。失敗のときは区分だけ（例外の本文・進捗・件数・時間を出さない）。
-    キーワードの引数は契約テストのためだけ。
+    標準出力に出すのは、正本で確定した公開の報告だけ。失敗は区分だけ、未確定は状態だけ。例外の本文・進捗・件数・時間を出さない。
+    キーワードの引数は契約テストのためだけ（コマンドの口からは差し替えられない）。
     """
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description="実験 0045 の関門と容量の確かめ（TOOL.md を読むこと）")
     parser.add_argument("--step", choices=STEPS, required=True)
     parser.add_argument("--execute", action="store_true", help="その段の独立の GO と承認の記録の後にだけ付ける")
     parser.add_argument("--out", type=Path, required=True, help="作業木の外の、空の場所")
     args = parser.parse_args(argv)
-    decl, digest = load_declaration(declaration, expected_sha256)
-    if not args.execute:
-        check_files(ROOT if ctx is None else ctx.root, CHECKED_FILES if ctx is None else ctx.checked_files)
-        print(f"宣言と照合の対象を確かめた（宣言の SHA-256 {digest}）。--execute がないので走らせない")
-        return EXIT_DONE
-    ctx = ctx if ctx is not None else Context(git=Git(ROOT))
     try:
-        public = run_step(args.step, decl, load_fixed(), digest, args.out, ctx)
+        decl, digest = load_declaration(declaration, expected_sha256)
+        if not args.execute:
+            check_files(ROOT if ctx is None else ctx.root, CHECKED_FILES if ctx is None else ctx.checked_files)
+            print(f"宣言と照合の対象を確かめた（宣言の SHA-256 {digest}）。--execute がないので走らせない")
+            return EXIT_DONE
+        ctx = ctx if ctx is not None else Context(git=Git(ROOT))
+        outcome = run_step(args.step, decl, load_fixed(), digest, args.out, ctx)
     except (AttemptRefused, DeclarationMismatch, ValueError) as exc:     # 札の前：seed に触れていない
         print(f"走らせない：{exc}", file=sys.stderr)
         return EXIT_REFUSED
-    except AttemptFailed as exc:                                          # 札の後：区分だけを出す
-        print(json.dumps({"status": "failed", "category": exc.category}, ensure_ascii=False))
-        return EXIT_FAILED
-    print(json.dumps(public, ensure_ascii=False))
-    return EXIT_INVALID if public["status"] == "invalid" else EXIT_DONE
+    except BaseException as exc:          # noqa: BLE001 — 札の前の予期しない例外・中断。中身を出さない
+        print(f"走らせない（予期しない例外 {type(exc).__name__}）", file=sys.stderr)
+        return EXIT_REFUSED
+    if outcome.status == "unconfirmed":
+        print(json.dumps({"status": "unconfirmed"}, ensure_ascii=False))
+    elif outcome.status == "failed":
+        print(json.dumps({"status": "failed", "category": outcome.public["category"]}, ensure_ascii=False))
+    else:
+        print(json.dumps(outcome.public, ensure_ascii=False))
+    return outcome.exit_code
 
 
 if __name__ == "__main__":

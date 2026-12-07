@@ -15,6 +15,10 @@ TrialSchedule・audit・sigma・clone・advance_to・sigma_diff）を、その�
   （外からの固定の指定。意味の機能の焼き付けではない）
 - 受け身の形（K のそれぞれの C0 に当たる）：出口のない設計図そのものと、行動に依らない刺激の列（WB-9 型の還元の基準）
 - 配線と脳の値の読み出し（関門の有効性の検査 5 のため。読むだけで変えない）
+
+K3 の閉ループの本体の出生の札（individual_id）は `anima-k3-{seed}` で、AS2b の道具（`anima-as2b-{seed}`）と違う。札は来歴の
+ログの RUN の出来事と Snapshot の札にだけ入り、出生の値（乱数は seed だけから引く）・軌道・Σ には入らない。AS2b の道具との同一性は、RUN の来歴を
+除いた、発火・感覚・層 A・層 B・Σ（世界の規則の consequence_receptor の欄のほか）で見る。
 """
 
 import importlib.util
@@ -308,10 +312,17 @@ def expected_manifest(config: str) -> NeuroarchitectureManifest:
     return parse_neuroarchitecture(manifest_raw(config))
 
 
-def connection_weights(app: Application) -> dict[str, float]:
-    """全投射（固定と可塑）の今の重み（接続の状態の置き場の値）。読むだけ。"""
+def connection_weights(app: Application, manifest: NeuroarchitectureManifest) -> dict[str, float]:
+    """固定と可塑の全投射の今の重みを、設計図の接続の ID ごとに読む（読むだけ）。
+
+    介入の包み（AS1 の InterventionConnections）があれば、その中の ConnectionStore の公開の weights() を読む。包みの weights() は
+    観察用の写し（last_inner・last_returned）を更新するので使わない（どちらも軌道に効かないが、読み出しで状態を変えない）。
+    ConnectionStore の weights() は、内部の値の写しを読むだけの公開の口。export_state() は可塑の辺だけなので使わない。
+    """
     store = app.connections
-    return {cid: store._weights[key] for cid, key in sorted(store._keys.items())}
+    inner = store.inner if isinstance(store, AS1.InterventionConnections) else store
+    weights = inner.weights()
+    return {p.connection_id: weights[(p.source_id, p.source_port, p.target_id)] for p in manifest.projections}
 
 
 def unit_states(app: Application) -> dict[str, JsonValue]:
@@ -323,11 +334,12 @@ def receptor_events(log) -> list[list[JsonValue]]:
     return [[p, r] for p, r in log.sensory()]
 
 
-def intent_sources(log) -> list[str]:
-    """来歴のログの意図の Delta の出どころ（ログに Delta の出来事があるとき）。"""
+def log_intents(log) -> list[list[JsonValue]]:
+    """来歴のログの意図の Delta を [作った Pulse, 出どころ, 中身（行動 ID）, Delta の ID] で並べる（CT-E10 の独立の照合のため）。"""
     from anima_ll.domain.model.delta import DeltaKind
     from anima_ll.domain.model.runtime_event import RuntimeEventType
-    return [e.data["source_id"] for e in log.of(RuntimeEventType.DELTA) if e.data["kind"] == DeltaKind.INTENT]
+    return [[e.data["created_pulse"], e.data["source_id"], e.data["payload"], e.data["delta_id"]]
+            for e in log.of(RuntimeEventType.DELTA) if e.data["kind"] == DeltaKind.INTENT]
 
 
 def weights_snapshot(app: Application) -> Mapping[str, float]:

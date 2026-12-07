@@ -2,8 +2,16 @@
 
 実験 0045 の関門の道具の契約テストのうち、合成の seed で脳を組み立てて走らせるもの（README §7 の「関門の道具」の共通の契約）。
 
-【走らせる条件】合成の seed の実行は、範囲の照合と明示の技術の GO の後だけ（#221 の再審査 6211368299）。この PR の時点では
-走らせていない。環境変数 ANIMA_0045_CONTRACT_SEEDS に範囲の文字列（下の CONTRACT_RANGE）が入っているときだけ集める。
+【走らせる条件】合成の seed の実行は、範囲の照合と明示の技術の GO の後だけ（#221 の再審査 6211368299、#222 の審査 6214506017）。
+走らせるのは `experiments/0045_k4_forward_gate/run_contract_seeds.py` だけ（GO の commit・正本・範囲の照合・決めたコマンド・
+出力の封印。外に出すのはテストの名前と結末だけ）。環境変数 ANIMA_0045_CONTRACT_SEEDS は、誤って集めないための補助で、GO ではない。
+PYTEST_DONT_REWRITE は assert の式の値だけを隠し、任意の例外の本文や捕まえた出力は隠さない。それらは run_contract_seeds.py が
+封印の場所に向ける。
+
+【道具の正常性と、K4 の振る舞いを混同しない】結果の刺激が自然に起きるかどうかは K4 の性質でありうるので、道具の合否にしない。
+帰還の経路は、固定の意図を渡す脳なしのテスト（test_k4_gate_0045.py）で確かめる。自然な本体では、起きた意図に対して規則どおりに
+結果が返ることだけを確かめる（有効性の検査 7・8）。結果が起きなくても、seed を増やす・選ぶ・窓や予定を変えることはしない。
+失敗の後の技術の確かめの再実行は、同じ契約の用途で、新しい GO の後だけ。結果を見てテストや seed を変えない。
 
 【seed】契約テストの合成の範囲（`fixed_before_gate.json` の seeds_reserved.contract_synthetic）だけを使い、ほかの用途に転用しない。
 - SEEDS（3 個体）：構造の検査・K3 との一致・WB-9 型の還元・世界の規則
@@ -142,7 +150,7 @@ def test_built_bodies_have_the_declared_wiring_brain_values_and_initial_weights(
         assert wiring == K4.wiring_of_manifest(expected), "wiring"
         assert values == G._normalize(K4.brain_values_of_manifest(expected)), "brain values"
         assert G.structural_wiring_problems(wiring, values) == [], "structural wiring"
-        assert K4.connection_weights(system.app) == {r[0]: r[4] for r in wiring}, "initial weights"
+        assert K4.connection_weights(system.app, manifest) == {r[0]: r[4] for r in wiring}, "initial weights of all 20"
         taps = {t.unit_id for t in system.taps()}
         assert taps == {system.roles.source1, system.roles.source2}, "only the two sources are wrapped"
 
@@ -162,18 +170,6 @@ def test_short_runs_of_all_bodies_pass_the_gate_validity_checks() -> None:
     result = G.check_validity(rows, records, decl, SEEDS, K4, expected_wiring=K4.wiring_of_manifest(expected),
                               expected_brain_values=G._normalize(K4.brain_values_of_manifest(expected)))
     assert result["valid"] is True, "validity on real short bodies"
-
-
-def test_some_w_r_body_has_consequences_at_r_and_some_w_c_body_at_the_cue() -> None:
-    """結果があること（決まった窓と結果の刺激）を真偽だけで確かめる（0041 の CT-41-7 の教訓）。"""
-    found = {"W_C": False, "W_R": False}
-    for seed in SEEDS:
-        for w, c in BODIES:
-            system = run(seed, N_TEST, config="K4", world=w, rule_c=c)
-            dest = system.world.consequence_receptor
-            if any(r.kind == AS2B.CONSEQUENCE and r.receptor_id == dest for r in system.world.reserved):
-                found[w] = True
-    assert found == {"W_C": True, "W_R": True}, "consequences exist in both worlds"
 
 
 def test_the_gate_run_body_on_the_declared_schedule_is_valid_and_deterministic() -> None:
