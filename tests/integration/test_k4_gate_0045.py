@@ -12,7 +12,6 @@ seed を使う契約テスト（`test_k4_gate_0045_seeds.py`、合成の seed 39
 """
 
 import copy
-import hashlib
 import importlib.util
 import json
 import os
@@ -286,8 +285,9 @@ def make_body(decl: dict, seed: int, world: str, rule_c: str, *, decided_every: 
               "world": {"rule": {"cue_receptor": roles["cue_receptor"], "delay": L, "rule_c": rule_c, "respond": True,
                                  "multiplicity": "per_reservation", "consequence_receptor": dest},
                         "pending": copy.deepcopy(cue_rows), "cancelled": [], "reserved": copy.deepcopy(cue_rows),
-                        "intents": [], "realized": [], "last_drained": {}, "next_rid": len(cues) + 1},
+                        "intents": [], "realized": [], "last_drained": {}, "next_rid": len(cues)},
               "exit": {"windows": [list(w) for w in windows], "records": [], "cursor": 0, "pending": None,
+                       "reports_pulse": None, "reports": {},
                        "action_of": {roles["source1"]: "A1", roles["source2"]: "A2"}}}
     record = {"seed": seed, "world": world, "rule_c": rule_c, "roles": roles, "consequence_receptor": dest,
               "pulse0": {"sigma": sigma0, "weights": {r[0]: r[4] for r in WIRING}, "wiring": copy.deepcopy(WIRING),
@@ -379,6 +379,20 @@ SAME_ERROR_IN_ALL_BODIES = {   # 全本体に同じ誤りがあっても通ら�
     "pending_key_missing": lambda r: r["world_final"].pop("pending"),
     "carried_key_missing": lambda r: r["audit"].pop("carried_over_windows"),
     "duplicate_reservation_id": lambda r: r["world_final"]["reserved"][1].__setitem__(0, 1),
+    "exit_pending_at_pulse0": lambda r: r["pulse0"]["sigma"]["exit"].update(
+        pending={"unit": r["roles"]["source1"], "action": "A1", "pulse": 1, "record": 0}),
+    "exit_cursor_at_pulse0": lambda r: r["pulse0"]["sigma"]["exit"].update(cursor=1),
+    "exit_reports_at_pulse0": lambda r: r["pulse0"]["sigma"]["exit"].update(reports_pulse=0,
+                                                                            reports={r["roles"]["source1"]: True}),
+    "exit_record_at_pulse0": lambda r: r["pulse0"]["sigma"]["exit"]["records"].append({"window": 1}),
+    "cue_origin": lambda r: [row.__setitem__(4, "delta-x") for key in ("pending", "reserved")
+                             for row in r["pulse0"]["sigma"]["world"][key][:1]],
+    "cue_kind": lambda r: [row.__setitem__(1, "exogenous") for key in ("pending", "reserved")
+                           for row in r["pulse0"]["sigma"]["world"][key][:1]],
+    "next_rid_at_pulse0": lambda r: r["pulse0"]["sigma"]["world"].update(next_rid=0),
+    "drained_at_pulse0": lambda r: r["pulse0"]["sigma"]["world"].update(last_drained={"receptor.x4": 0}),
+    "extra_world_key": lambda r: r["pulse0"]["sigma"]["world"].update(extra=[]),
+    "missing_exit_key": lambda r: r["pulse0"]["sigma"]["exit"].pop("reports"),
 }
 
 
@@ -526,7 +540,8 @@ def _approval(repo, step: str, labels, **override) -> dict:
             "seeds": [labels[0], labels[-1]],
             "seed_recheck": {"use": step, "range": [labels[0], labels[-1]], "result": "no_overlap",
                              "checked_at_commit": repo["measurement"], "method": "scan_seed_mentions",
-                             "known_non_seed_mentions": []}}
+                             "known_non_seed_mentions": [],
+                             "scopes": {s: "照合した（テスト）" for s in G.SEED_RECHECK_SCOPES}}}
     data.update(override)
     return data
 
@@ -549,11 +564,15 @@ def _fake_body(k4, d, seed, world, rule_c, k3_units):
     return make_body(d, seed, world, rule_c)
 
 
-def _ctx(work: Path, *, body=_fake_body, scan=lambda git, a, b: [], poll_hook=None):
+def _ctx(work: Path, *, body=_fake_body, scan=lambda git, a, b: [], poll_hook=None, **kw):
+    """本番の supervisor は新しいプロセスなので、RUSAGE_CHILDREN はその git と worker だけを数える。テストのプロセスは、
+    ほかのテストの子（大きな worker を含む）の最大 RSS をためているので、既定ではそれを 0 とする（worker の最大 RSS は wait4
+    で直接に測る）。子の最大 RSS を数えることは、別のテストで偽の値を入れて確かめる。"""
+    kw.setdefault("children_peak", lambda: 0)
     return G.Context(git=G.Git(work), root=work, attempts_dir=work / G.ATTEMPTS_REL, canonical=lambda git: None,
                      seed_scan=scan, load_k4=lambda root: K4, run_body=body,
                      k3_birth_units=lambda k4, d, seed: make_body(d, seed, "W_C", "A1")[1]["k3_birth_units"],
-                     poll_hook=poll_hook)
+                     poll_hook=poll_hook, **kw)
 
 
 def _run(repo, step="gate", decl=None, out="out", **ctx_kw):
@@ -648,7 +667,10 @@ def test_a_race_after_the_preflight_is_lost_at_the_shared_claim_without_touching
 REFUSALS = ["no_approval", "go_generic", "go_other_repo", "measurement_not_ancestor", "unrelated_change_after_approval",
             "tool_files", "environment", "seeds", "seed_recheck_use", "unknown_seed_mention", "capacity_record_empty",
             "capacity_record_altered", "capacity_ref_mismatch", "capacity_other_outcome", "head_not_main",
-            "dirty_tree", "out_inside_repo", "old_out", "declaration_id"]
+            "dirty_tree", "out_inside_repo", "old_out", "declaration_id", "seed_recheck_scopes",
+            "capacity_claim_altered", "capacity_resource_bool", "capacity_resource_nan", "capacity_parent_mismatch",
+            "capacity_approval_changed_since", "same_step_other_digest_ref", "same_step_old_form_ref",
+            "same_step_other_digest_record", "stray_ignored_code"]
 
 
 @pytest.mark.parametrize("problem", REFUSALS)
@@ -668,7 +690,10 @@ def test_runs_are_refused_before_any_claim_when_the_canonical_records_do_not_mat
                  "seeds": {"seeds": [1, 3]},
                  "seed_recheck_use": {"seed_recheck": {"use": "capacity_check", "range": [1, 2], "result": "no_overlap",
                                                        "checked_at_commit": "x", "known_non_seed_mentions": []}},
-                 "declaration_id": {"declaration_id": "other"}}
+                 "declaration_id": {"declaration_id": "other"},
+                 "seed_recheck_scopes": {"seed_recheck": {**_approval(repo, "gate", LABELS)["seed_recheck"],
+                                                          "scopes": {"branch_tips": "x"}}}}
+    cap_claim = attempts + G.claim_name("capacity_check", DIGEST)
     if problem in overrides:
         _commit_approval(repo, "gate", _approval(repo, "gate", LABELS, **overrides[problem]))
     elif problem == "unrelated_change_after_approval":
@@ -685,6 +710,36 @@ def test_runs_are_refused_before_any_claim_when_the_canonical_records_do_not_mat
         _commit(work, {cap_record: json.dumps(data) + "\n"}, "altered capacity record")
     elif problem == "capacity_ref_mismatch":
         _git(repo["origin"], "update-ref", G.claim_ref("capacity_check", DIGEST), repo["measurement"])
+    elif problem == "capacity_claim_altered":
+        data = json.loads((work / cap_claim).read_text(encoding="utf-8"))
+        data["go"] = GO + "0"
+        (work / cap_claim).chmod(0o644)
+        _commit(work, {cap_claim: json.dumps(data) + "\n"}, "altered capacity claim")
+    elif problem in ("capacity_resource_bool", "capacity_resource_nan"):
+        data = json.loads((work / cap_record).read_text(encoding="utf-8"))
+        data["public"]["wall_seconds"] = True if problem == "capacity_resource_bool" else float("nan")
+        (work / cap_record).chmod(0o644)
+        _commit(work, {cap_record: json.dumps(data) + "\n"}, "capacity record with a non-number")
+    elif problem == "capacity_parent_mismatch":                     # 同じ木の結末を、札でない親に付け替える
+        ref = G.claim_ref("capacity_check", DIGEST)
+        shared = _git(repo["origin"], "rev-parse", ref)
+        tree = _git(repo["origin"], "rev-parse", f"{shared}^{{tree}}")
+        forged = _git(repo["origin"], "commit-tree", tree, "-p", repo["measurement"], "-m", "forged")
+        _git(repo["origin"], "update-ref", ref, forged)
+        data = json.loads((work / cap_record).read_text(encoding="utf-8"))
+        data["shared_attempt_commit"] = forged
+        (work / cap_record).chmod(0o644)
+        _commit(work, {cap_record: json.dumps(data) + "\n"}, "forged capacity outcome")
+    elif problem == "capacity_approval_changed_since":              # 走らせた後に容量の承認の記録を書き換えた
+        _commit_approval(repo, "capacity_check", _approval(repo, "capacity_check", CAP_LABELS, go=GO + "1"))
+    elif problem == "same_step_other_digest_ref":
+        _git(repo["origin"], "update-ref", G.claim_ref("gate", "e" * 64), repo["measurement"])
+    elif problem == "same_step_old_form_ref":
+        _git(repo["origin"], "update-ref", "refs/heads/claims/0045-k4-forward-gate/gate", repo["measurement"])
+    elif problem == "same_step_other_digest_record":
+        _commit(work, {attempts + G.attempt_name("gate", "e" * 64, "failed"): "{}\n"}, "other digest outcome")
+    elif problem == "stray_ignored_code":
+        (work / "experiments" / "as2b_choice" / "shadow.pyc").write_bytes(b"\0")      # ignored（*.pyc）だが拒む
     elif problem == "capacity_other_outcome":
         _commit(work, {attempts + G.attempt_name("capacity_check", DIGEST, "failed"): "{}\n"}, "other outcome")
     elif problem == "head_not_main":
@@ -920,9 +975,11 @@ def test_the_isolated_pytest_shows_only_names_and_outcomes_even_for_exceptions_p
         "def test_prints_and_warns():\n    print('secret 0.9912'); warnings.warn('secret 0.9913')\n"
         "def test_assert():\n    x = 0.9914\n    assert x == 1\n"
         "def test_ok():\n    assert True\n", encoding="utf-8")
-    results = R.run_isolated_pytest(ROOT, [str(module)], {}, tmp_path / "sealed")
-    text = json.dumps(results)
+    run = R.run_isolated_pytest(ROOT, [str(module)], {}, tmp_path / "sealed")
+    results = run["results"]
+    text = json.dumps(run)
     assert not re.search(r"0\.991[1-4]", text)
+    assert run["returncode"] == 1 and run["junit_problem"] is None
     assert sorted(o for _n, o in results) == ["failed", "failed", "passed", "passed"]
     assert R.summarize(results) == {"passed": 2, "failed": 2, "error": 0, "skipped": 0}
     log = (tmp_path / "sealed" / "pytest_output.log").read_text(encoding="utf-8")
@@ -977,3 +1034,446 @@ def test_a_failing_assert_under_the_seed_module_mechanism_prints_no_evaluated_va
     quiet, loud = out["test_hidden_quiet.py"], out["test_hidden_loud.py"]
     assert quiet[0] == 1 and "AssertionError" in quiet[1] and shown not in quiet[1]
     assert loud[0] == 1 and shown in loud[1]
+
+
+# ---- 審査 6220095101 の持ち越し (a)〜(d) の故障テスト（脳を組み立てない） ------------------------------
+
+# (d) Pulse 0 の絶対の条件：期待値が、実物の世界と決定の部品を組み立てた直後の書き出しとちょうど同じ（脳は作らない）
+
+@pytest.mark.parametrize("seed", LABELS)
+@pytest.mark.parametrize("world", ["W_C", "W_R"])
+@pytest.mark.parametrize("rule_c", ["A1", "A2"])
+def test_the_absolute_pulse0_world_and_exit_equal_fresh_exports_of_the_real_parts(seed, world, rule_c) -> None:
+    """k4.build は、K4World(…, cues=schedule.cues, respond=True) と I2Decider(schedule.windows, action_of) を作り、
+    run_body は Pulse を進める前に Σ を写す。同じ部品を同じ引数で作った直後の書き出しが、検査 3 の期待値とちょうど同じ。"""
+    schedule = G.schedule_of(DECL, K4.AS2B)
+    roles = K4.assign_roles(seed)
+    the_world = K4.K4World(cue_receptor=roles.cue_receptor, consequence_receptor=roles.consequence_receptor(world),
+                           delay=DECL["world"]["delay_L"], rule_c=rule_c, cues=schedule.cues, respond=True, exogenous=[])
+    decider = K4.AS2B.I2Decider(schedule.windows, roles.action_of)
+    want = G.expected_roles(seed)
+    assert G._normalize(the_world.export_state()) == G.expected_pulse0_world(DECL, want, world, rule_c)
+    assert G._normalize(decider.export_state()) == G.expected_pulse0_exit(DECL, want)
+    assert G._normalize(the_world.export_state())["next_rid"] == len(G.declared_cues(DECL))
+
+
+@pytest.mark.parametrize("mutation", ["roles_not_a_dict", "role_not_a_string", "unhashable_seed", "bool_seed",
+                                      "record_not_a_dict", "row_not_a_dict", "sigma_not_a_dict", "world_final_list",
+                                      "layer_a_not_a_list"])
+def test_malformed_records_make_the_attempt_invalid_without_an_exception(mutation) -> None:
+    """記録の欠落・不正な型は、検査の外の例外にならず、無効（技術の故障）になる。"""
+    rows, records = make_set(make_test_decl())
+    rec = _body(records, 1, "W_C", "A2")
+    if mutation == "roles_not_a_dict":
+        rec["roles"] = ["s1", "s2"]
+    elif mutation == "role_not_a_string":
+        rec["roles"]["source1"] = 5
+    elif mutation == "unhashable_seed":
+        rec["seed"] = [1]
+        rows[1]["seed"] = {"x": 1}
+    elif mutation == "bool_seed":                                   # True ＝ 1 と読み替えない
+        rows[0]["seed"] = records[0]["seed"] = True
+    elif mutation == "record_not_a_dict":
+        records[2] = "broken"
+    elif mutation == "row_not_a_dict":
+        rows[2] = ["broken"]
+    elif mutation == "sigma_not_a_dict":
+        rec["pulse0"]["sigma"] = None
+    elif mutation == "world_final_list":
+        rec["world_final"] = []
+    elif mutation == "layer_a_not_a_list":
+        rec["layer_a"] = {"window": 1}
+    result = validity(rows, records)
+    assert result["valid"] is False and set(result["failed_checks"]) <= set(G.CHECK_IDS)
+
+
+# (a) 資源：見張りの合計の最大の保持・子の最大 RSS・想定外の子・残った子・結末の確定の絶対の期限・封印の余裕
+
+def _sleepy_body(seconds=0.3):
+    calls = []
+
+    def body(k4, d, seed, world, rule_c, k3_units):
+        calls.append(1)
+        if len(calls) == 1:
+            time.sleep(seconds)                                     # 見張りが少なくとも数回は回る
+        return make_body(d, seed, world, rule_c)
+    return body
+
+
+def test_the_observed_total_peak_is_kept_and_used_in_the_published_total(repo) -> None:
+    _ready(repo, "capacity_check")
+    fake_total = 500 * 1024 ** 3                                    # 見張りの間だけ見えた、群れの RSS の和
+    decl = make_test_decl(memory_total_all_processes_gib=1000)
+    outcome = G.run_step("capacity_check", decl, make_test_fixed(), DIGEST, repo["tmp"] / "cap",
+                         _ctx(repo["work"], body=_sleepy_body(),
+                              group_memory=lambda pgid: ([pgid], 0, fake_total)))
+    assert outcome.status == "completed"
+    assert outcome.public["peak_rss_bytes_total"] >= fake_total
+    assert outcome.public["peak_rss_bytes"] <= outcome.public["peak_rss_bytes_total"]
+
+
+def test_an_observed_total_over_the_limit_at_one_poll_stops_the_run(repo) -> None:
+    _ready(repo)
+    limits = G.Limits.from_declaration(make_test_decl())
+    seen = []
+
+    def group(pgid):
+        seen.append(1)
+        return [pgid], 0, (limits.rss_total + 1 if len(seen) == 2 else 0)
+
+    outcome = _run(repo, body=_sleepy_body(), group_memory=group)
+    assert (outcome.status, outcome.public["category"]) == ("failed", "resource_limit")
+    failure = json.loads((repo["tmp"] / "out" / "sealed" / "supervisor_failure.json").read_text(encoding="utf-8"))
+    assert failure["monitor"]["reason"] == "全プロセスの RSS の和"
+
+
+def test_the_largest_child_rss_counts_against_the_per_process_limit(repo) -> None:
+    _ready(repo)
+    limits = G.Limits.from_declaration(make_test_decl())
+    outcome = _run(repo, children_peak=lambda: limits.rss_per_process + 1)
+    assert (outcome.status, outcome.public["category"]) == ("failed", "resource_limit")
+
+
+@pytest.mark.parametrize("kind", ["waited_child", "remnant"])
+def test_a_research_body_that_starts_a_child_process_is_a_failure_and_no_child_survives(repo, kind) -> None:
+    """研究の本体は子のプロセスを作らない。作れば（待っても、残しても）完走にせず、残った群れは止める。"""
+    _ready(repo)
+    marker = repo["tmp"] / "child.pid"
+
+    def body(k4, d, seed, world, rule_c, k3_units):
+        if not marker.exists():
+            code = "import os, time; open(%r, 'w').write(str(os.getpid())); time.sleep(%s)" % (
+                str(marker), 0.3 if kind == "waited_child" else 60)
+            proc = subprocess.Popen([sys.executable, "-c", code])
+            if kind == "waited_child":
+                proc.wait()
+            else:
+                while not marker.exists():
+                    time.sleep(0.01)
+        return make_body(d, seed, world, rule_c)
+
+    outcome = _run(repo, body=body)
+    assert (outcome.status, outcome.public["category"]) == ("failed", "exception")
+    failure = json.loads((repo["tmp"] / "out" / "sealed" / "supervisor_failure.json").read_text(encoding="utf-8"))
+    assert "子のプロセス" in failure["reason"]
+    if kind == "remnant":
+        pid = int(marker.read_text())
+        assert failure["monitor"]["remnants"] >= 1
+        time.sleep(0.2)
+        state = Path(f"/proc/{pid}/stat")
+        assert not state.exists() or state.read_text().rsplit(")", 1)[1].split()[0] == "Z"
+
+
+class _Clock:
+    """time.monotonic にずらしを足す時計（結末の確定の期限を、待たずに過ぎさせる）。"""
+
+    def __init__(self):
+        self.shift = 0.0
+
+    def __call__(self):
+        return time.monotonic() + self.shift
+
+
+def _patch_push(monkeypatch, *, apply: bool, then, clock=None, jump=0.0):
+    """最初の結末の push（push_update）だけを差し替える：apply なら実際に進めてから、then（例外か偽）を返す。"""
+    original = G.Git.push_update
+    calls = []
+
+    def push_update(self, commit, ref, expected, timeout=G.GIT_PUSH_TIMEOUT):
+        calls.append(timeout)
+        if len(calls) > 1:
+            return original(self, commit, ref, expected, timeout=timeout)
+        if apply:
+            assert original(self, commit, ref, expected, timeout=timeout)
+        if clock is not None:
+            clock.shift += jump
+        if isinstance(then, BaseException):
+            raise then
+        return then
+
+    monkeypatch.setattr(G.Git, "push_update", push_update)
+    return calls
+
+
+def test_a_completed_outcome_that_cannot_be_pushed_before_the_deadline_is_a_resource_limit_failure(repo, monkeypatch):
+    _ready(repo)
+    clock = _Clock()
+    wall = G.Limits.from_declaration(make_test_decl()).wall_seconds
+    calls = _patch_push(monkeypatch, apply=False, then=subprocess.TimeoutExpired("git push", 1), clock=clock,
+                        jump=wall + 1)
+    outcome = _run(repo, clock=clock)
+    assert (outcome.status, outcome.public["category"]) == ("failed", "resource_limit")
+    assert calls[0] <= wall and len(calls) == 2                     # 完了の push は残りの時間で打ち切り、失敗は余裕の中で書く
+    ref = G.claim_ref("gate", DIGEST)
+    assert _git(repo["origin"], "ls-tree", "--name-only", ref).split() == ["attempt.failed.json", "claim.json"]
+    assert not (repo["tmp"] / "out" / "public_report.json").exists()
+
+
+def test_a_push_whose_reply_is_lost_is_confirmed_by_reading_the_canonical_ref_within_the_deadline(repo, monkeypatch):
+    _ready(repo)
+    _patch_push(monkeypatch, apply=True, then=subprocess.TimeoutExpired("git push", 1))
+    outcome = _run(repo)
+    assert outcome.status == "completed"
+    assert json.loads((repo["tmp"] / "out" / "public_report.json").read_text(encoding="utf-8")) == outcome.public
+
+
+def test_a_completed_outcome_that_landed_only_after_the_deadline_stays_unconfirmed(repo, monkeypatch) -> None:
+    _ready(repo)
+    clock = _Clock()
+    wall = G.Limits.from_declaration(make_test_decl()).wall_seconds
+    _patch_push(monkeypatch, apply=True, then=subprocess.TimeoutExpired("git push", 1), clock=clock, jump=wall + 1)
+    outcome = _run(repo, clock=clock)
+    assert (outcome.status, outcome.public, outcome.exit_code) == ("unconfirmed", None, G.EXIT_UNCONFIRMED)
+    assert not (repo["tmp"] / "out" / "public_report.json").exists()
+    assert (repo["work"] / G.ATTEMPTS_REL / G.attempt_name("gate", DIGEST, "unconfirmed")).exists()
+
+
+def test_no_time_left_for_the_outcome_makes_a_resource_limit_failure_without_a_completed_push(repo, monkeypatch):
+    _ready(repo)
+    clock = _Clock()
+    limits = G.Limits.from_declaration(make_test_decl())
+    original = G.Git.commit_files
+
+    def slow_commit(self, files, parent, message, timeout=120):     # 結末の commit を作る間に、期限の直前まで時間が経つ
+        if any(n == "attempt.completed.json" for n in files):
+            clock.shift += limits.wall_seconds
+        return original(self, files, parent, message, timeout=timeout)
+
+    monkeypatch.setattr(G.Git, "commit_files", slow_commit)
+    pushes, push = [], G.Git.push_update
+    monkeypatch.setattr(G.Git, "push_update", lambda self, commit, ref, expected, timeout=60: (
+        pushes.append(commit), push(self, commit, ref, expected, timeout=timeout))[1])
+    outcome = _run(repo, clock=clock)
+    assert (outcome.status, outcome.public["category"]) == ("failed", "resource_limit")
+    ref = G.claim_ref("gate", DIGEST)
+    assert len(pushes) == 1 and _git(repo["origin"], "rev-parse", ref) == pushes[0]      # 完了の push は試みない
+    assert _git(repo["origin"], "ls-tree", "--name-only", ref).split() == ["attempt.failed.json", "claim.json"]
+
+
+def test_the_sealed_research_records_leave_a_reserve_for_the_small_failure_records(tmp_path) -> None:
+    sealed = G.Sealed(tmp_path / "sealed", 1_000_000).open()
+    assert sealed.research_limit == 900_000 and sealed.reserve == 100_000
+    sealed.write("a.bin", b"x" * 850_000)
+    with pytest.raises(G.ResourceLimitExceeded):
+        sealed.write("b.bin", b"x" * 60_000)
+    assert sealed.write_small("failure.json", {"category": "resource_limit", "error": "e" * 500_000})
+    assert G.dir_bytes(sealed.path) <= 1_000_000
+    assert (sealed.path / "failure.json").stat().st_size < 30_000      # 長い文字列は切る
+    assert not sealed.write_small("failure.json", {"x": 1})        # 上書きしない
+    assert sealed.write_small("huge.json", {"rows": ["y" * 19_000] * 200})        # 大きすぎる記録は印だけにする
+    assert (sealed.path / "huge.json").stat().st_size < 1_000
+    assert sealed.write_small("big1.json", {"rows": ["z" * 19_000] * 5})
+    assert not sealed.write_small("big2.json", {"rows": ["z" * 19_000] * 5})    # 封印の上限を超えるなら書かない
+    assert G.dir_bytes(sealed.path) <= 1_000_000
+
+
+# (b) 共有の札：push の結果が分からない・中断・正本の main が動いた
+
+def _patch_push_create(monkeypatch, *, apply: bool, then, before=None):
+    original = G.Git.push_create
+
+    def push_create(self, commit, ref):
+        if before is not None:
+            before()
+        if apply:
+            assert original(self, commit, ref)
+        if isinstance(then, BaseException):
+            raise then
+        return then
+
+    monkeypatch.setattr(G.Git, "push_create", push_create)
+
+
+def test_an_unknown_claim_push_ends_unconfirmed_without_touching_any_body(repo, monkeypatch) -> None:
+    _ready(repo)
+    origin, hidden = repo["origin"], repo["tmp"] / "origin-hidden.git"
+    _patch_push_create(monkeypatch, apply=False, then=subprocess.TimeoutExpired("git push", 1),
+                       before=lambda: origin.rename(hidden))
+    touched = []
+    outcome = _run(repo, body=lambda *a: touched.append(a))
+    hidden.rename(origin)
+    assert (outcome.status, outcome.public, outcome.exit_code) == ("unconfirmed", None, G.EXIT_UNCONFIRMED)
+    assert touched == [] and not (repo["tmp"] / "out" / "sealed").exists()
+    attempts = repo["work"] / G.ATTEMPTS_REL
+    assert (attempts / G.attempt_name("gate", DIGEST, "unconfirmed")).exists()
+    assert not (attempts / G.claim_name("gate", DIGEST)).exists()
+
+
+def test_a_claim_push_that_failed_without_landing_is_a_refusal(repo, monkeypatch) -> None:
+    _ready(repo)
+    _patch_push_create(monkeypatch, apply=False, then=subprocess.TimeoutExpired("git push", 1))
+    touched = []
+    with pytest.raises(G.AttemptRefused):
+        _run(repo, body=lambda *a: touched.append(a))
+    assert touched == []
+
+
+def test_a_claim_whose_reply_was_lost_but_landed_runs_once(repo, monkeypatch) -> None:
+    _ready(repo)
+    _patch_push_create(monkeypatch, apply=True, then=subprocess.TimeoutExpired("git push", 1))
+    assert _run(repo).status == "completed"
+
+
+def test_an_interrupt_while_the_claim_lands_ends_as_a_failure_without_touching_any_body(repo, monkeypatch) -> None:
+    _ready(repo)
+    _patch_push_create(monkeypatch, apply=True, then=KeyboardInterrupt())
+    touched = []
+    outcome = _run(repo, body=lambda *a: touched.append(a))
+    assert (outcome.status, outcome.public["category"]) == ("failed", "exception") and touched == []
+    ref = G.claim_ref("gate", DIGEST)
+    assert _git(repo["origin"], "ls-tree", "--name-only", ref).split() == ["attempt.failed.json", "claim.json"]
+
+
+def test_a_main_that_moves_during_the_seed_scan_is_refused_before_the_claim(repo) -> None:
+    _ready(repo)
+    other = repo["tmp"] / "mover"
+    _git(repo["tmp"], "clone", "--quiet", str(repo["origin"]), str(other))
+
+    def scan(git, a, b):
+        _commit(other, {"docs/moved.md": "x\n"}, "moved")
+        return []
+
+    touched = []
+    with pytest.raises(G.AttemptRefused):
+        _run(repo, body=lambda *a: touched.append(a), scan=scan)
+    assert touched == [] and _git(repo["origin"], "ls-remote", ".", G.claim_ref("gate", DIGEST), check=False) == ""
+
+
+def test_a_capacity_check_is_refused_when_a_gate_claim_already_exists(repo) -> None:
+    _ready(repo, "capacity_check")
+    _git(repo["origin"], "update-ref", G.claim_ref("gate", DIGEST), repo["measurement"])
+    with pytest.raises(G.AttemptRefused):
+        _run(repo, "capacity_check", out="cap")
+
+
+def test_the_worker_checks_the_src_identity_before_and_after(repo) -> None:
+    """src の中身の SHA-256 を、札の前と worker の終わりに比べる（V1）。"""
+    _ready(repo)
+    prep = G.prepare("gate", make_test_decl(), make_test_fixed(), DIGEST, repo["tmp"] / "o", _ctx(repo["work"]))
+    assert prep["identity"]["src"] == G.src_digest(repo["work"])
+    assert G.current_identity(repo["work"], dict(G.CHECKED_FILES)) == prep["identity"]
+
+
+# (c) 合成の seed の契約テストの口：子の終了の値・既定の名前の集合・一意性・skip・壊れた XML・環境
+
+def _complete_run(code=0, outcome="passed"):
+    return {"returncode": code, "results": [[n, outcome] for n in sorted(R.EXPECTED_NAMES)], "junit_problem": None}
+
+
+def test_the_default_names_are_the_54_collected_from_the_approved_module_without_running_it(tmp_path) -> None:
+    """既定の 54 件の名前を、seed を使わずに集めて照合する（環境変数を置かないので、集めるだけで走らない）。"""
+    sealed = tmp_path / "sealed"
+    sealed.mkdir()
+    collected = R.collect_names(ROOT, [R.SEED_MODULE], {}, sealed)
+    assert collected is not None and len(collected) == R.EXPECTED_COUNT == len(set(collected)) == 54
+    assert set(collected) == R.EXPECTED_NAMES
+
+
+@pytest.mark.parametrize("case", ["complete", "some_failed", "pytest_interrupted", "pytest_internal_error",
+                                  "killed", "no_junit", "broken_junit", "partial", "duplicate", "extra", "skipped",
+                                  "error", "zero_with_failure", "one_without_failure", "collected_differs"])
+def test_the_runner_never_takes_an_incomplete_run_as_a_success(case) -> None:
+    names = sorted(R.EXPECTED_NAMES)
+    collected = list(names)
+    run = _complete_run()
+    if case == "some_failed":
+        run = _complete_run(1)
+        run["results"][3][1] = "failed"
+    elif case == "pytest_interrupted":
+        run["returncode"] = 2
+    elif case == "pytest_internal_error":
+        run["returncode"] = 3
+    elif case == "killed":
+        run["returncode"] = None
+    elif case == "no_junit":
+        run.update(results=None, junit_problem="junit の記録がない")
+    elif case == "broken_junit":
+        run.update(results=None, junit_problem="junit の記録が壊れている")
+    elif case == "partial":
+        run["results"].pop()
+    elif case == "duplicate":
+        run["results"][-1] = list(run["results"][0])
+    elif case == "extra":
+        run["results"].append(["tests.integration.test_k4_gate_0045_seeds::test_new[0.123]", "passed"])
+    elif case == "skipped":
+        run["results"][5][1] = "skipped"
+    elif case == "error":
+        run["results"][5][1] = "error"
+    elif case == "zero_with_failure":
+        run["results"][5][1] = "failed"
+    elif case == "one_without_failure":
+        run["returncode"] = 1
+    elif case == "collected_differs":
+        collected = collected[:-1]
+    verdict = R.evaluate_run(collected, run)
+    assert "0.123" not in json.dumps(verdict)                      # 既定にない名前は数だけ
+    if case == "complete":
+        assert verdict["complete"] and verdict["all_passed"] and verdict["counts"]["passed"] == 54
+    elif case == "some_failed":
+        assert verdict["complete"] and not verdict["all_passed"] and verdict["counts"]["failed"] == 1
+    else:
+        assert not verdict["complete"] and not verdict["all_passed"] and verdict["problems"]
+    if case == "extra":
+        assert verdict["names_outside_the_default"] == 1
+
+
+@pytest.mark.parametrize("content", [None, "<testsuites><testsuite>", "<testsuites><testsuite/></testsuites>"])
+def test_missing_broken_or_empty_junit_is_reported_as_incomplete(tmp_path, content) -> None:
+    junit = tmp_path / "junit.xml"
+    if content is not None:
+        junit.write_text(content, encoding="utf-8")
+    results, problem = R.read_junit(junit)
+    assert results is None and problem
+
+
+def test_the_child_pytest_does_not_inherit_options_paths_or_plugins_from_the_environment(tmp_path, monkeypatch):
+    module = tmp_path / "test_env_probe.py"
+    module.write_text("import os\n"
+                      "def test_a():\n    assert 'PYTHONPATH' not in os.environ and 'PYTEST_ADDOPTS' not in os.environ\n"
+                      "def test_b():\n    assert os.environ['PYTEST_DISABLE_PLUGIN_AUTOLOAD'] == '1'\n", encoding="utf-8")
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-k test_a")                # 継げば test_b が選ばれない
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "elsewhere"))
+    monkeypatch.setenv("PYTEST_PLUGINS", "no_such_plugin_0045")      # 継げば読み込みに失敗する
+    env = R.child_env({"X_EXTRA": "1"})
+    assert not {"PYTEST_ADDOPTS", "PYTHONPATH", "PYTEST_PLUGINS"} & set(env) and env["X_EXTRA"] == "1"
+    run = R.run_isolated_pytest(ROOT, [str(module)], {}, tmp_path / "sealed")
+    assert run["returncode"] == 0 and sorted(o for _n, o in run["results"]) == ["passed", "passed"]
+
+
+def _runner_args(repo, out="cs"):
+    head = _git(repo["work"], "rev-parse", "HEAD")
+    return ["--approved-commit", head, "--go", GO, "--out", str(repo["tmp"] / out)]
+
+
+@pytest.mark.parametrize("case", ["complete", "nonzero_exit", "collected_differs", "runner_raises", "stray_file"])
+def test_the_runner_main_publishes_only_names_outcomes_and_completeness(repo, capsys, case) -> None:
+    names = sorted(R.EXPECTED_NAMES)
+    collector = lambda root, paths, env, sealed: list(names)                  # noqa: E731
+    runner = lambda root, paths, env, sealed: _complete_run()                 # noqa: E731
+    if case == "nonzero_exit":
+        runner = lambda root, paths, env, sealed: {**_complete_run(), "returncode": 2}      # noqa: E731
+    elif case == "collected_differs":
+        collector = lambda root, paths, env, sealed: names[:-1]               # noqa: E731
+    elif case == "runner_raises":
+        def runner(root, paths, env, sealed):
+            raise KeyError("secret 0.654")
+    elif case == "stray_file":
+        (repo["work"] / "experiments" / "as1_closed_loop" / "stray.pyc").write_bytes(b"\0")
+    code = R.main(_runner_args(repo), git=R.G.Git(repo["work"]), canonical=lambda git: None,
+                  seed_scan=lambda git, a, b: [], runner=runner, collector=collector)
+    captured = capsys.readouterr()
+    assert "0.654" not in captured.out + captured.err and "Traceback" not in captured.err
+    summary = repo["tmp"] / "cs" / "public_summary.json"
+    if case == "complete":
+        public = json.loads(summary.read_text(encoding="utf-8"))
+        assert code == R.EXIT_ALL_PASSED and public["complete"] and public["all_passed"]
+        assert set(public) == {"commit", "go", "ran_at", "environment", "complete", "all_passed", "pytest_exit",
+                               "problems", "tests", "counts", "names_outside_the_default"}
+        assert "core" not in public["environment"] and public["environment"]["pytest"]
+    elif case == "nonzero_exit":
+        assert code == R.EXIT_INCOMPLETE and json.loads(summary.read_text(encoding="utf-8"))["complete"] is False
+    elif case == "runner_raises":
+        assert code == R.EXIT_INCOMPLETE and json.loads(captured.out) == {
+            "complete": False, "problems": ["予期しない例外 KeyError"]}
+    else:
+        assert code == R.EXIT_REFUSED and not summary.exists()
