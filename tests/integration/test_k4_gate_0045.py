@@ -639,10 +639,10 @@ def test_create_only_claims_reject_an_existing_ref_even_with_the_same_commit(rep
     head = git.head()
     commit = git.commit_files({"claim.json": b"{}\n"}, head, "c")
     ref = G.claim_ref("gate", "0" * 64)
-    assert git.push_create(commit, ref) is True
-    assert git.push_create(commit, ref) is False               # 同じ commit でも、既にあれば作らない
+    assert git.push_create(commit, ref) == "created"
+    assert git.push_create(commit, ref) == "rejected"          # 同じ commit でも、既にあれば作らない（git は何もしない "="）
     other = git.commit_files({"claim.json": b"{\"x\": 1}\n"}, head, "d")
-    assert git.push_create(other, ref) is False
+    assert git.push_create(other, ref) == "rejected"           # 違う commit なら [rejected] (stale info)
     child = git.commit_files({"a.json": b"{}\n"}, commit, "e")
     assert git.push_update(child, ref, other) is False         # 期待した値と違えば進めない
     assert git.push_update(child, ref, commit) is True
@@ -669,7 +669,8 @@ REFUSALS = ["no_approval", "go_generic", "go_other_repo", "measurement_not_ances
             "capacity_record_altered", "capacity_ref_mismatch", "capacity_other_outcome", "head_not_main",
             "dirty_tree", "out_inside_repo", "old_out", "declaration_id", "seed_recheck_scopes",
             "capacity_claim_altered", "capacity_resource_bool", "capacity_resource_nan", "capacity_parent_mismatch",
-            "capacity_approval_changed_since", "same_step_other_digest_ref", "same_step_old_form_ref",
+            "capacity_approval_changed_since", "capacity_final_check_missing", "capacity_final_check_below_public",
+            "same_step_other_digest_ref", "same_step_old_form_ref",
             "same_step_other_digest_record", "stray_ignored_code"]
 
 
@@ -730,6 +731,14 @@ def test_runs_are_refused_before_any_claim_when_the_canonical_records_do_not_mat
         data["shared_attempt_commit"] = forged
         (work / cap_record).chmod(0o644)
         _commit(work, {cap_record: json.dumps(data) + "\n"}, "forged capacity outcome")
+    elif problem in ("capacity_final_check_missing", "capacity_final_check_below_public"):
+        data = json.loads((work / cap_record).read_text(encoding="utf-8"))
+        if problem == "capacity_final_check_missing":
+            data.pop("final_check")
+        else:
+            data["final_check"]["wall_seconds"] = data["public"]["wall_seconds"] / 2
+        (work / cap_record).chmod(0o644)
+        _commit(work, {cap_record: json.dumps(data) + "\n"}, "capacity final check altered")
     elif problem == "capacity_approval_changed_since":              # 走らせた後に容量の承認の記録を書き換えた
         _commit_approval(repo, "capacity_check", _approval(repo, "capacity_check", CAP_LABELS, go=GO + "1"))
     elif problem == "same_step_other_digest_ref":
@@ -881,7 +890,7 @@ def test_resource_limits_stop_the_run_as_a_resource_limit_failure(repo, kind) ->
     if kind in ("rss", "child_process"):
         assert mon["status"] == "killed_limit" and "RSS" in mon["reason"]
     elif kind == "rss_spike_at_the_end":                   # 見張りが見落としても、終わりの最大 RSS で完走にしない
-        assert failure["resources"]["peak_rss_bytes"] > G.Limits.from_declaration(decl).rss_per_process
+        assert failure["at_worker_end"]["peak_rss_bytes"] > G.Limits.from_declaration(decl).rss_per_process
     elif kind == "disk":
         assert mon["exit_code"] == 3 and json.loads((sealed / "worker_failure.json").read_text(
             encoding="utf-8"))["category"] == "resource_limit"
@@ -1234,10 +1243,10 @@ def test_no_time_left_for_the_outcome_makes_a_resource_limit_failure_without_a_c
     limits = G.Limits.from_declaration(make_test_decl())
     original = G.Git.commit_files
 
-    def slow_commit(self, files, parent, message, timeout=120):     # 結末の commit を作る間に、期限の直前まで時間が経つ
+    def slow_commit(self, files, parent, message, **kw):            # 結末の commit を作る間に、期限の直前まで時間が経つ
         if any(n == "attempt.completed.json" for n in files):
             clock.shift += limits.wall_seconds
-        return original(self, files, parent, message, timeout=timeout)
+        return original(self, files, parent, message, **kw)
 
     monkeypatch.setattr(G.Git, "commit_files", slow_commit)
     pushes, push = [], G.Git.push_update
@@ -1270,13 +1279,14 @@ def test_the_sealed_research_records_leave_a_reserve_for_the_small_failure_recor
 # (b) 共有の札：push の結果が分からない・中断・正本の main が動いた
 
 def _patch_push_create(monkeypatch, *, apply: bool, then, before=None):
+    """push_create を差し替える：apply なら実際に作ってから、then（例外か区分）を返す。"""
     original = G.Git.push_create
 
     def push_create(self, commit, ref):
         if before is not None:
             before()
         if apply:
-            assert original(self, commit, ref)
+            assert original(self, commit, ref) == "created"
         if isinstance(then, BaseException):
             raise then
         return then
@@ -1284,44 +1294,94 @@ def _patch_push_create(monkeypatch, *, apply: bool, then, before=None):
     monkeypatch.setattr(G.Git, "push_create", push_create)
 
 
-def test_an_unknown_claim_push_ends_unconfirmed_without_touching_any_body(repo, monkeypatch) -> None:
+def _claim_ref_files(repo) -> list[str]:
+    ref = G.claim_ref("gate", DIGEST)
+    if not _git(repo["origin"], "ls-remote", ".", ref, check=False):
+        return []
+    return _git(repo["origin"], "ls-tree", "--name-only", ref).split()
+
+
+@pytest.mark.parametrize("case", ["raised_without_landing", "raised_after_landing", "interrupted_after_landing",
+                                  "origin_unreachable", "unknown_status"])
+def test_an_unknown_claim_push_always_ends_unconfirmed_without_touching_any_body(repo, monkeypatch, case) -> None:
+    """札の push の成否が分からなければ、正本を読み直して進むことをせず、一律に未確定で止まる（seed に触れない）。"""
     _ready(repo)
     origin, hidden = repo["origin"], repo["tmp"] / "origin-hidden.git"
-    _patch_push_create(monkeypatch, apply=False, then=subprocess.TimeoutExpired("git push", 1),
-                       before=lambda: origin.rename(hidden))
+    if case == "raised_without_landing":
+        _patch_push_create(monkeypatch, apply=False, then=subprocess.TimeoutExpired("git push", 1))
+    elif case == "raised_after_landing":
+        _patch_push_create(monkeypatch, apply=True, then=subprocess.TimeoutExpired("git push", 1))
+    elif case == "interrupted_after_landing":
+        _patch_push_create(monkeypatch, apply=True, then=KeyboardInterrupt())
+    elif case == "unknown_status":
+        _patch_push_create(monkeypatch, apply=True, then="unknown")
     touched = []
-    outcome = _run(repo, body=lambda *a: touched.append(a))
-    hidden.rename(origin)
+    if case == "origin_unreachable":                                 # 本物の git：その ref の行のない失敗は unknown
+        real = G.Git.push_create
+        monkeypatch.setattr(G.Git, "push_create", lambda self, c, r: (origin.rename(hidden), real(self, c, r))[1])
+    try:
+        outcome = _run(repo, body=lambda *a: touched.append(a))
+    finally:
+        if hidden.exists():
+            hidden.rename(origin)
     assert (outcome.status, outcome.public, outcome.exit_code) == ("unconfirmed", None, G.EXIT_UNCONFIRMED)
     assert touched == [] and not (repo["tmp"] / "out" / "sealed").exists()
     attempts = repo["work"] / G.ATTEMPTS_REL
-    assert (attempts / G.attempt_name("gate", DIGEST, "unconfirmed")).exists()
+    record = json.loads((attempts / G.attempt_name("gate", DIGEST, "unconfirmed")).read_text(encoding="utf-8"))
+    assert record["status"] == "unconfirmed" and re.fullmatch(r"[0-9a-f]{40}", record["claim_commit"])
     assert not (attempts / G.claim_name("gate", DIGEST)).exists()
+    assert _claim_ref_files(repo) == ([] if case in ("raised_without_landing", "origin_unreachable") else ["claim.json"])
 
 
-def test_a_claim_push_that_failed_without_landing_is_a_refusal(repo, monkeypatch) -> None:
+def test_create_shared_claim_never_takes_an_existing_ref_as_its_own(repo) -> None:
+    """関数の水準：既に札があれば（同じ commit でも）rejected。成否不明は unknown。読み直して created に戻さない。"""
+    git = G.Git(repo["work"])
+    ctx = _ctx(repo["work"])
+    commit = git.commit_files({"claim.json": b"{}\n"}, git.head(), "c")
+    ref = G.claim_ref("gate", "1" * 64)
+    assert G._create_shared_claim(ctx, commit, ref) == "created"
+    assert G._create_shared_claim(ctx, commit, ref) == "rejected"           # 同じ commit の札が既にある
+    other = git.commit_files({"claim.json": b"{\"y\": 2}\n"}, git.head(), "d")
+    assert G._create_shared_claim(ctx, other, ref) == "rejected"
+
+    class Broken(G.Git):
+        def push_create(self, commit, ref):
+            raise subprocess.TimeoutExpired("git push", 1)
+
+    broken = G.Context(git=Broken(repo["work"]), root=repo["work"])
+    assert G._create_shared_claim(broken, commit, G.claim_ref("gate", "2" * 64)) == "unknown"
+
+
+@pytest.mark.parametrize("stdout, code, want", [
+    (b"*\tc:REF\t[new branch]\n", 0, "created"),
+    (b"=\tc:REF\t[up to date]\n", 0, "rejected"),
+    (b"!\tc:REF\t[rejected] (stale info)\n", 1, "rejected"),
+    (b"!\tc:REF\t[remote rejected] (hook declined)\n", 1, "rejected"),
+    (b"!\tc:REF\t[remote failure] (remote failed to report status)\n", 1, "unknown"),
+    (b"*\tc:REF\t[new branch]\n", 1, "unknown"),
+    (b"", 128, "unknown"),
+    (b"*\tc:refs/heads/other\t[new branch]\n", 0, "unknown"),
+])
+def test_the_claim_push_status_separates_clear_rejections_from_unknown_results(stdout, code, want) -> None:
+    ref = "refs/heads/claims/0045-k4-forward-gate/gate/" + "a" * 64
+    res = subprocess.CompletedProcess([], code, stdout.replace(b"REF", ref.encode()), b"")
+    assert G._create_status(res, ref) == want
+
+
+def test_a_run_whose_claim_already_exists_with_the_same_commit_is_refused_without_touching_any_body(repo, monkeypatch):
+    """同じ commit の札が先にある（git は何もせず "=" を返す）とき、自分の札とみなさずに走らせない。"""
     _ready(repo)
-    _patch_push_create(monkeypatch, apply=False, then=subprocess.TimeoutExpired("git push", 1))
+    original = G.Git.push_create
+
+    def push_create(self, commit, ref):
+        assert original(self, commit, ref) == "created"              # 誰かが同じ commit の札を先に作った
+        return original(self, commit, ref)
+
+    monkeypatch.setattr(G.Git, "push_create", push_create)
     touched = []
     with pytest.raises(G.AttemptRefused):
         _run(repo, body=lambda *a: touched.append(a))
-    assert touched == []
-
-
-def test_a_claim_whose_reply_was_lost_but_landed_runs_once(repo, monkeypatch) -> None:
-    _ready(repo)
-    _patch_push_create(monkeypatch, apply=True, then=subprocess.TimeoutExpired("git push", 1))
-    assert _run(repo).status == "completed"
-
-
-def test_an_interrupt_while_the_claim_lands_ends_as_a_failure_without_touching_any_body(repo, monkeypatch) -> None:
-    _ready(repo)
-    _patch_push_create(monkeypatch, apply=True, then=KeyboardInterrupt())
-    touched = []
-    outcome = _run(repo, body=lambda *a: touched.append(a))
-    assert (outcome.status, outcome.public["category"]) == ("failed", "exception") and touched == []
-    ref = G.claim_ref("gate", DIGEST)
-    assert _git(repo["origin"], "ls-tree", "--name-only", ref).split() == ["attempt.failed.json", "claim.json"]
+    assert touched == [] and _claim_ref_files(repo) == ["claim.json"]
 
 
 def test_a_main_that_moves_during_the_seed_scan_is_refused_before_the_claim(repo) -> None:
@@ -1477,3 +1537,161 @@ def test_the_runner_main_publishes_only_names_outcomes_and_completeness(repo, ca
             "complete": False, "problems": ["予期しない例外 KeyError"]}
     else:
         assert code == R.EXIT_REFUSED and not summary.exists()
+
+
+# ---- 再審査 6237013359 の A：最終処理の資源・絶対の期限・封印の fail-closed（脳を組み立てない） ----------------
+
+def test_a_failed_seal_digest_never_becomes_a_completed_outcome(repo, monkeypatch) -> None:
+    _ready(repo)
+
+    def broken(self):
+        raise OSError("封印を読めない")
+
+    monkeypatch.setattr(G.Sealed, "digest", broken)
+    outcome = _run(repo)
+    assert (outcome.status, outcome.public["category"]) == ("failed", "exception")
+    assert _claim_ref_files(repo) == ["attempt.failed.json", "claim.json"]
+    assert not (repo["tmp"] / "out" / "public_report.json").exists()
+    failure = json.loads((repo["tmp"] / "out" / "sealed" / "supervisor_failure.json").read_text(encoding="utf-8"))
+    assert failure["reason"] == "封印の SHA-256 を計算できなかった"
+
+
+@pytest.mark.parametrize("what", ["rss_while_hashing", "sealed_bytes_after_the_worker"])
+def test_resources_that_grow_after_the_worker_are_checked_before_the_outcome(repo, monkeypatch, what) -> None:
+    """worker の後の記録・封印の SHA-256 の計算で増えた資源を、結末の前に測り直す。超えていれば完了にしない。"""
+    _ready(repo)
+    limits = G.Limits.from_declaration(make_test_decl())
+    grown = []
+    original = G.Sealed.digest
+
+    def digest(self):
+        if what == "rss_while_hashing":
+            grown.append(1)                                            # 封印の計算の間に、親の最大 RSS が上限を超えた
+        else:
+            (self.path / "late.bin").write_bytes(b"x" * (limits.disk_bytes + 1))   # 想定外の後からの書き込み
+        return original(self)
+
+    monkeypatch.setattr(G.Sealed, "digest", digest)
+    self_peak = (lambda: limits.rss_per_process + 1 if grown else 1)
+    outcome = _run(repo, self_peak=self_peak)
+    assert (outcome.status, outcome.public["category"]) == ("failed", "resource_limit")
+    assert _claim_ref_files(repo) == ["attempt.failed.json", "claim.json"]
+    failure_path = repo["tmp"] / "out" / "sealed" / "supervisor_failure.json"
+    if what == "rss_while_hashing":
+        failure = json.loads(failure_path.read_text(encoding="utf-8"))
+        assert failure["reason"] == "封印の後の資源の確かめ（peak_rss_bytes）"
+    else:                                                            # 封印が上限を超えているので、失敗の記録も足さない
+        assert not failure_path.exists()
+        assert G.dir_bytes(repo["tmp"] / "out" / "sealed") > limits.disk_bytes
+    assert not (repo["tmp"] / "out" / "public_report.json").exists()
+
+
+def test_resources_over_the_limit_after_the_push_leave_the_outcome_unconfirmed(repo, monkeypatch) -> None:
+    """push の後の最終の確かめ（git の子の最大 RSS を含む）で上限を超えれば、正本に結末があっても未確定。消さず、公開しない。"""
+    _ready(repo)
+    limits = G.Limits.from_declaration(make_test_decl())
+    pushed, original = [], G.Git.push_update
+
+    def push_update(self, commit, ref, expected, timeout=G.GIT_PUSH_TIMEOUT):
+        ok = original(self, commit, ref, expected, timeout=timeout)
+        pushed.append(ok)
+        return ok
+
+    monkeypatch.setattr(G.Git, "push_update", push_update)
+    outcome = _run(repo, children_peak=lambda: limits.rss_per_process + 1 if pushed else 0)
+    assert (outcome.status, outcome.public, outcome.exit_code) == ("unconfirmed", None, G.EXIT_UNCONFIRMED)
+    assert _claim_ref_files(repo) == ["attempt.completed.json", "claim.json"]      # 正本の結末は消さない・上書きしない
+    attempts = repo["work"] / G.ATTEMPTS_REL
+    record = json.loads((attempts / G.attempt_name("gate", DIGEST, "unconfirmed")).read_text(encoding="utf-8"))
+    assert record["exceeded"] == "peak_rss_bytes" and record["final_check"]["measured_at"] == "after_push"
+    assert record["shared_attempt_commit"] == _git(repo["origin"], "rev-parse", G.claim_ref("gate", DIGEST))
+    assert not (attempts / G.attempt_name("gate", DIGEST, "completed")).exists()
+    assert not (repo["tmp"] / "out" / "public_report.json").exists()
+
+
+def test_a_completed_record_carries_the_final_check_measured_after_the_push(repo) -> None:
+    _ready(repo)
+    assert _run(repo).status == "completed"
+    record = json.loads((repo["work"] / G.ATTEMPTS_REL / G.attempt_name("gate", DIGEST, "completed"))
+                        .read_text(encoding="utf-8"))
+    final = record["final_check"]
+    assert set(final) == G.FINAL_CHECK_KEYS and final["measured_at"] == "after_push"
+    shared = json.loads(_git(repo["origin"], "cat-file", "blob",
+                             f"{G.claim_ref('gate', DIGEST)}:attempt.completed.json"))
+    assert shared == {k: v for k, v in record.items() if k not in G.LOCAL_ONLY_KEYS}    # 正本の結末には足さない
+
+
+def test_each_git_command_of_the_outcome_commit_gets_the_time_left_at_that_moment(repo, monkeypatch) -> None:
+    """commit_files は、各命令の前に残りの時間を計り直す（同じ時間を命令の数だけ渡さない）。残りがなければ止まる。"""
+    git = G.Git(repo["work"])
+    head = git.head()
+    lefts = iter([30.0, 20.0, 10.0, 0.5])
+    seen, original = [], G.Git.run
+
+    def run(self, *args, timeout=120, **kw):
+        seen.append((args[0], timeout))
+        return original(self, *args, timeout=timeout, **kw)
+
+    monkeypatch.setattr(G.Git, "run", run)
+    with pytest.raises(G.DeadlineExceeded):
+        git.commit_files({"a.json": b"{}\n", "b.json": b"[]\n"}, head, "m", time_left=lambda: next(lefts))
+    assert seen == [("hash-object", 30.0), ("hash-object", 20.0), ("mktree", 10.0)]   # commit-tree は走らない
+
+
+def test_reading_the_canonical_ref_back_is_bounded_by_the_time_left(repo) -> None:
+    git = G.Git(repo["work"])
+    with pytest.raises(G.DeadlineExceeded):
+        G._remote_tip(git, G.claim_ref("gate", DIGEST), timeout=0.5)
+    assert G._remote_tip(git, G.claim_ref("gate", DIGEST), timeout=5) is None
+
+
+def test_the_outcome_push_and_read_back_use_the_remaining_time(repo, monkeypatch) -> None:
+    """結末の push は end までの残りで、読み直しは失敗の余裕の期限までの残り（と 20 秒の小さい方）で打ち切る。"""
+    _ready(repo)
+    clock = _Clock()
+    limits = G.Limits.from_declaration(make_test_decl())
+    timeouts, original_run = [], G.Git.run
+
+    def run(self, *args, timeout=120, **kw):
+        if args[0] in ("push", "ls-remote"):
+            timeouts.append((args[0], timeout))
+        return original_run(self, *args, timeout=timeout, **kw)
+
+    monkeypatch.setattr(G.Git, "run", run)
+    _patch_push(monkeypatch, apply=False, then=False, clock=clock, jump=limits.wall_seconds - 5)
+    outcome = _run(repo, clock=clock)
+    assert outcome.status == "unconfirmed"                           # 正本は札のまま、期限の中：独立審査が扱う
+    first_push = [name for name, _t in timeouts].index("push")      # 札の push。その後の ls-remote は結末の読み直しだけ
+    reads = [t for name, t in timeouts[first_push:] if name == "ls-remote"]
+    assert reads and all(0 < t <= G.REMOTE_TIP_TIMEOUT for t in reads)
+
+
+def test_merging_peaks_keeps_the_largest_reading_and_the_latest_time_and_size() -> None:
+    assert G.merge_peaks({"peak_rss_bytes": 9, "peak_rss_bytes_total": 20, "wall_seconds": 1, "sealed_bytes": 5},
+                         {"peak_rss_bytes": 7, "peak_rss_bytes_total": 21, "wall_seconds": 2, "sealed_bytes": 5}) == {
+        "peak_rss_bytes": 9, "peak_rss_bytes_total": 21, "wall_seconds": 2, "sealed_bytes": 5}
+
+
+def test_peaks_keep_the_largest_reading_because_kernel_maxima_can_look_smaller_later(repo, monkeypatch) -> None:
+    """生きているプロセスの ru_maxrss・VmHWM は遅れて更新され、後の読みが小さく見えることがある（繰り返しの中で見た）。
+    最大はこちらで保ち、容量の公開の値と push の後の最終の確かめが、その順に小さくならない。"""
+    pushed, original = [], G.Git.push_update
+
+    def push_update(self, *a, **kw):
+        pushed.append(1)
+        return original(self, *a, **kw)
+
+    monkeypatch.setattr(G.Git, "push_update", push_update)
+    wobbly = lambda: 800_000_000 if pushed else 900_000_000          # noqa: E731 — push の後の読みが小さく見える
+    _commit_approval(repo, "capacity_check", _approval(repo, "capacity_check", CAP_LABELS))
+    assert _run(repo, "capacity_check", out="cap", self_peak=wobbly).status == "completed"
+    record = json.loads((repo["work"] / G.ATTEMPTS_REL / G.attempt_name("capacity_check", DIGEST, "completed"))
+                        .read_text(encoding="utf-8"))
+    for key in G.PEAK_KEYS:
+        assert record["final_check"][key] >= record["public"][key]
+    _git(repo["work"], "add", "-A")
+    _git(repo["work"], "commit", "--quiet", "-m", "record capacity")
+    _git(repo["work"], "push", "--quiet", "origin", "main")
+    _commit_approval(repo, "gate", _approval(repo, "gate", LABELS))
+    monkeypatch.setattr(G.Git, "push_update", original)
+    assert _run(repo).status == "completed"                          # 容量の記録の照合を通る
