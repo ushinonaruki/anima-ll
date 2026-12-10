@@ -2,7 +2,7 @@
   "step": "capacity_check",
   "declaration_id": "experiments/0045_k4_forward_gate/gate_declaration.json v0.2",
   "declaration_sha256": "898394b45ef09458510172b50888a0c570653dfae7325e8e0fa6135c84fc6fbe",
-  "go": null,
+  "go": "https://github.com/ushinonaruki/anima-ll/pull/223#pullrequestreview-6272034258",
   "measurement_commit": "36ac1693b5688657b32a1b48bd373ef515bb87ce",
   "checked_files": {
     "declaration": "898394b45ef09458510172b50888a0c570653dfae7325e8e0fa6135c84fc6fbe",
