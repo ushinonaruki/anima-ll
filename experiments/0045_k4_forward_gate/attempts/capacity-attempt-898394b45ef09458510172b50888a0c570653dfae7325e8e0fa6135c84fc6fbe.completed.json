@@ -1,0 +1,25 @@
+{
+ "declaration_id": "experiments/0045_k4_forward_gate/gate_declaration.json v0.2",
+ "declaration_sha256": "898394b45ef09458510172b50888a0c570653dfae7325e8e0fa6135c84fc6fbe",
+ "step": "capacity_check",
+ "status": "completed",
+ "recorded_at": "2026-12-11T01:56:31.181865+00:00",
+ "public": {
+  "declaration_sha256": "898394b45ef09458510172b50888a0c570653dfae7325e8e0fa6135c84fc6fbe",
+  "step": "capacity_check",
+  "status": "completed",
+  "peak_rss_bytes": 163614720,
+  "peak_rss_bytes_total": 190898176,
+  "wall_seconds": 1.628,
+  "sealed_bytes": 360916
+ },
+ "sealed_sha256": "5a65315198fab259ecc819522083886850c1c8d70e8935dad77ebeacbe73bc9c",
+ "shared_attempt_commit": "9443f8e6ae391cbd49c2852c05ffcbd1313862a8",
+ "final_check": {
+  "peak_rss_bytes": 163614720,
+  "peak_rss_bytes_total": 190898176,
+  "wall_seconds": 3.177,
+  "sealed_bytes": 360916,
+  "measured_at": "after_push"
+ }
+}
