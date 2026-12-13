@@ -1,0 +1,32 @@
+{
+ "declaration_id": "experiments/0045_k4_forward_gate/gate_declaration.json v0.2",
+ "declaration_sha256": "898394b45ef09458510172b50888a0c570653dfae7325e8e0fa6135c84fc6fbe",
+ "step": "gate",
+ "status": "started",
+ "started_at": "2026-12-13T09:23:14.472611+00:00",
+ "measurement_commit": "36ac1693b5688657b32a1b48bd373ef515bb87ce",
+ "head": "e4e340638e63a20a9461ef141c814cfbf6c316ee",
+ "approval_sha256": "0bc6ca068c15fc6d802d6282af7fa1abbdaf211e474975e1e0e90a937ccc5960",
+ "go": "https://github.com/ushinonaruki/anima-ll/pull/225#pullrequestreview-6318921458",
+ "checked_files": {
+  "declaration": "898394b45ef09458510172b50888a0c570653dfae7325e8e0fa6135c84fc6fbe",
+  "fixed_before_gate": "360bbf95bc6435f5baa163bd470bc1ad2f1f7058b91d587467fd6f7eee852bc1",
+  "K4_manifest": "dc3beaa37455e501e8085e8bf11baf06731540959fc56ff62c531f6a3cead235",
+  "K3_manifest": "b07dd2f8fa906e16279202d8539c5bf1e67d826d8eec9b04a10da8aa99277dfd",
+  "declaration_0038": "e612efc5e6b084e1712520de64a877e0dd477d737b88695252f4cc234a64e1cb"
+ },
+ "tool_files": {
+  "experiments/0045_k4_forward_gate/gate.py": "454366d0a5abf08a219ee16efe26647b1f727e83ab8b3d9be4aeb30785851999",
+  "experiments/0045_k4_forward_gate/k4.py": "021295aaf3ef0332b0655ca82ff3b670cbc88156a4148213e9cf2c53a52d74b5",
+  "experiments/as2b_choice/as2b.py": "f628fc7d505084bb8366b175115cd70ee95eab493369f1216a6adb4c1421a6fd",
+  "experiments/as1_closed_loop/as1.py": "6337750021b54d8fcdf05eb510ac0c7f388c4f50952116bbbb13ad4ce18b114a"
+ },
+ "environment": {
+  "python": "3.13.18",
+  "implementation": "CPython",
+  "machine": "x86_64",
+  "system": "Linux",
+  "pyyaml": "6.0.3"
+ },
+ "shared_claim_commit": "57f0b052eaad00c689a8a1eb2ec91328cd828984"
+}
