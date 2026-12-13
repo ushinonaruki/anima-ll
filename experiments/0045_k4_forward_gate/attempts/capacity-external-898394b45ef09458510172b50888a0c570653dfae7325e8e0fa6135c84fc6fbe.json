@@ -1,0 +1,48 @@
+{
+ "external_json_sha256": "bf32d67ed05c2c593d83eae98601d47cf2db6db32909178a061817166e2979ce",
+ "reportable": {
+  "approval_sha256": "7caa8fb72c7f374ddf4a35671fcc137ca54256fd504e13f7ef55ec59e02e9a51",
+  "attempts_dir_bytes": 2585,
+  "boundary_pair_problem": null,
+  "boundary_pair_valid": true,
+  "cgroup_memory_limit": 9223372036854771712,
+  "cpu_count": 2,
+  "disk_free_bytes_at_start": 2547671040,
+  "exit_code": 0,
+  "gate_stderr_category": "empty",
+  "gate_stdout_category": "json_status_completed",
+  "kernel": "6.18.44-fc-v1523",
+  "leftover_processes": 0,
+  "max_process_hwm_bytes": 163647488,
+  "max_session_processes": 8,
+  "max_session_rss_sum_bytes": 190599168,
+  "mem_available_bytes_at_start": 7868989440,
+  "mem_total_bytes": 8413462528,
+  "monitor_self_maxrss_bytes": 17620992,
+  "monitor_sha256": "64d67bb5ad92cd96ee1aa06cc262096bd892a6f0ab5f8ff96adae51a9c054715",
+  "out_dir_bytes": 361176,
+  "process_names_expected_only": true,
+  "python": "3.13.18",
+  "record_dir_bytes_before_this_file": 251,
+  "repo_head": "a0925661022ce62a3175cea204957dac02a4f237",
+  "rss_at_bodies": {
+   "4": {
+    "session_rss_sum_bytes": 66654208,
+    "worker_rss_bytes": 39194624
+   },
+   "8": {
+    "session_rss_sum_bytes": 66727936,
+    "worker_rss_bytes": 39268352
+   }
+  },
+  "ru_maxrss_bytes_tree": 163614720,
+  "sealed_dir_bytes": 360916,
+  "started": true,
+  "stopped_by_monitor": null,
+  "stopped_processes": 0,
+  "unexpected_process_name_count": 0,
+  "wall_seconds_to_exit": 28.03967973200008,
+  "worker_first_rss_bytes": 26365952
+ },
+ "source": "monitor_0045_capacity v2 の external.json のうち、承認の記録 procedure.reportable.external の欄だけ"
+}
