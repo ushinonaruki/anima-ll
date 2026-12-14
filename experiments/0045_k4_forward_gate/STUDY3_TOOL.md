@@ -17,7 +17,8 @@
 | `study3.py` | 段の監督（照合・札・封印・上限・期限・結末・公開） | `gate.py` の葉の部品を import。段・札・記録の名に結び付いた部分だけをここに置いた |
 | `monitor_0045.py` | 共通の外部の監督（一つの版） | 関門の monitor v3 を一般化 |
 | `run_study3_contract.py` | 合成の seed の契約テストの口 | `run_contract_seeds.py` の子の pytest・封印・junit の関数を import |
-| `tests/integration/test_k4_study3_0045.py` | seed を使わないテスト（60 件） | |
+| `seed_recheck_0045.py` | 手元の seed の範囲の照合の小さな共通の口（先に決めた対象だけ） | 正本の全 branch の照合は `gate.scan_seed_mentions` |
+| `tests/integration/test_k4_study3_0045.py` | seed を使わないテスト（62 件） | |
 | `tests/integration/test_k4_study3_0045_seeds.py` | 合成の seed のテスト（53 件。まだ走らせない） | |
 
 `gate.py` は凍結なので、`run_step`・`_settle`・`_finish`・`prepare`・`check_approval`・worker の監督の部分は、段の名前・
@@ -34,7 +35,10 @@
 - T の対応：T^{W,(A1)} ＝ s(G_W_A1_Wc) − s(G_W_A1_Wd)、T^{W,(A2)} ＝ s(G_W_A2_Wd) − s(G_W_A2_Wc)
 
 **記録**：1 個体 1 ファイル `individual_<seed>.json.gz`（`{"meta", "run"}` の JSON を gzip で無損失に縮める。時刻を入れない）。
-各 Pulse の 12 本の重み（20 本 × 1,007 Pulse）と Σ の値の全体（約 100 個）をそのまま持つ。量・札は入れない。
+各 Pulse の 12 本の重み（20 本 × 1,007 Pulse）と Σ の値の全体（約 100 個）をそのまま持つ。量・札は入れない。記録を省かない。
+展開は 1 個体ずつメモリの中だけで行い、一時のファイルを作らない（測定の worker は書いたバイトを読み直して確かめ、解析は
+1 個体ずつ読む）。そのため展開の分は、見張っている RSS（各プロセス 2 GiB・和 4 GiB）の中に入り、ディスクの上限（1 GB）は
+封印の大きさで測る。上限は引き上げない。容量の試験で、展開と確認を含めた最大 RSS・時間・記録の大きさを測る
 
 ## 3. 操作の確認
 
@@ -97,9 +101,10 @@ python -I experiments/0045_k4_forward_gate/monitor_0045.py --repo <clone> --step
 
 ## 6. 契約テスト
 
-- **seed を使わない**（`test_k4_study3_0045.py`、60 件。この PR で走らせた）：固定の値、閾値の表と札の E・規則、量の定義と書き下し、
+- **seed を使わない**（`test_k4_study3_0045.py`、62 件。この PR で走らせた）：固定の値、閾値の表と札の E・規則、量の定義と書き下し、
   区分の順、SE-T11 の代数、J_T の境、0042 と同じ区間と五数、手で作った最小の記録からの個体の量と結果の形、確認の部品、盲検、
-  段の監督（偽の測定と一時の bare の git）、monitor（偽の /proc と /sys、実の sleep のプロセス）、合成の seed の口
+  段の監督（偽の測定と一時の bare の git）、monitor（偽の /proc と /sys、実の sleep のプロセス）、合成の seed の口、手元の
+  seed の照合の口
 - **合成の seed**（`test_k4_study3_0045_seeds.py`、53 件。**まだ走らせない**。別の GO の後に `run_study3_contract.py` だけで走らせる）
 
 | seed | 用途 |
@@ -119,6 +124,10 @@ python -I experiments/0045_k4_forward_gate/monitor_0045.py --repo <clone> --step
   走らせ直せない。可能な手段は、(1) 本番の直後に解析の GO を受けて同じ作業環境で続ける、(2) 封印の場所を、中身を読まずに
   バイトのまま利用者の計算機などの非公開の場所に写し、SHA-256 で照らす。どちらにするかは、容量の試験か本番の承認の記録で決める。
   上限：本番の封印は 1 GB 以下（容量の試験で見込みを測る）。道具は写しを作らない
+- 手元の seed の照合：`seed_recheck_0045.py --first … --last … --target <先に決めた対象> … --exclude-root <実行・封印の場所> …
+  --known <既知の出現> --record <記録>`。読むのは対象の中の通常のファイルだけで、symlink をたどらず、名前で除く場所（sealed・
+  .git・資格情報など）と除外の根に入らない。判断できないもの（読めない・通常のファイルでない）があれば「止めた」。出すのは
+  一致した道と数だけ。各段の承認の記録の手元の範囲に、この記録を使う
 - ディスク：作業環境の空きは約 2.44 GB（2026-12-14）。monitor は記録の上限 ＋ 500 MB の空きを起動の前に要る。新しい clone を
   作るときの片付けの手順は、容量の試験の承認の記録で決める（事前登録の reuse_plan.known_constraint）
 

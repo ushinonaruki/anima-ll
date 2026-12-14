@@ -60,6 +60,7 @@ PREREG_ID = f"{PREREG_REL} v0.2"
 CHECKED_FILES = dict(G.CHECKED_FILES) | {"preregistration": (PREREG_REL, PREREG_SHA256)}
 TOOL_FILES = (f"{EXP_REL}/study3.py", f"{EXP_REL}/study3_measure.py", f"{EXP_REL}/study3_checks.py",
               f"{EXP_REL}/study3_analysis.py", f"{EXP_REL}/monitor_0045.py", f"{EXP_REL}/run_study3_contract.py",
+              f"{EXP_REL}/seed_recheck_0045.py",
               f"{EXP_REL}/gate.py", f"{EXP_REL}/k4.py", "experiments/0042_as2b_rule_weight_transplant/measure.py",
               "experiments/as2b_choice/as2b.py", "experiments/as1_closed_loop/as1.py")
 MONITOR_REL = f"{EXP_REL}/monitor_0045.py"

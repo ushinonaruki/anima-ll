@@ -303,12 +303,13 @@ def swap_labels(run: dict) -> dict:
     def flip_layer(layer):
         return [r | {"outcome": flip.get(r["outcome"], r["outcome"]), "action": flip.get(r["action"], r["action"])}
                 for r in layer]
-    out["bodies"] = {name_of(n): v for n, v in run["bodies"].items()}
-    out["clones"] = {name_of(n): v for n, v in run["clones"].items()}
+    out["bodies"] = {name_of(n): v for n, v in out["bodies"].items()}          # 写しの中だけで名と札を替える
+    out["clones"] = {name_of(n): v for n, v in out["clones"].items()}
     for group in (out["bodies"], out["clones"]):
         for v in group.values():
-            v["layer_a"] = flip_layer(v["layer_a"])
-    out["boundary"]["W"] = {name_of(n): v for n, v in run["boundary"]["W"].items()}
+            if "layer_a" in v:
+                v["layer_a"] = flip_layer(v["layer_a"])
+    out["boundary"]["W"] = {name_of(n): v for n, v in out["boundary"]["W"].items()}
     for cfg in ("K4", "K3"):
         r = out["roles"][cfg]
         r["source1"], r["source2"] = run["roles"][cfg]["source2"], run["roles"][cfg]["source1"]

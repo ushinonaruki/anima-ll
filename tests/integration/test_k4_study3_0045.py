@@ -895,3 +895,51 @@ def test_the_seed_module_uses_only_unused_contract_numbers() -> None:
     ours = set(seeds.ALL_SEEDS)
     assert ours == {39331, 39332, 39333, 39334, 39335, 39336} and not (ours & gate_used)
     assert all(39301 <= s <= 39399 for s in ours) and tuple(RC.SEEDS) == tuple(str(s) for s in seeds.SEEDS)
+
+
+# ---- seed の範囲の手元の照合の口（先に決めた対象だけ） -----------------------------------------------------------------
+
+SR = _shared("seed_recheck_0045_test", EXP / "seed_recheck_0045.py")
+
+
+def test_the_local_seed_check_reads_only_regular_files_in_the_declared_targets(tmp_path) -> None:
+    docs, run_dir, other = tmp_path / "docs", tmp_path / "run0045-x", tmp_path / "elsewhere"
+    for d in (docs / "sub", docs / "sealed", run_dir, other, docs / ".git"):
+        d.mkdir(parents=True)
+    (docs / "a.md").write_text("範囲 39201 と 39999、x39202y は語でない\n")
+    (docs / "sub" / "b.json").write_text('{"seed": 39203}\n')
+    (docs / "sealed" / "s.json").write_text("39204\n")                 # 封印の名の場所には入らない
+    (docs / ".git" / "c").write_text("39205\n")
+    (run_dir / "r.json").write_text("39206\n")                         # 除外の根
+    (other / "o.md").write_text("39201\n")
+    (docs / "link.md").symlink_to(other / "o.md")                      # symlink はたどらない
+    (docs / "dirlink").symlink_to(other)
+    (docs / "bin.dat").write_bytes(b"\0 39201")
+    known = [{"path": str(docs / "a.md"), "numbers": [39201], "reason": "範囲の表記"}]
+    rec = SR.scan(39201, 39206, [docs], [run_dir], known)
+    assert {m["path"]: m["numbers"] for m in rec["matches"]} == {str(docs / "a.md"): [39201],
+                                                                  str(docs / "sub" / "b.json"): [39203]}
+    assert rec["unknown"] == [{"path": str(docs / "sub" / "b.json"), "numbers": [39203]}]
+    assert rec["result"] == "unknown_found" and rec["stopped"] == []
+    assert rec["counts"]["symlinks_skipped"] == 2 and rec["counts"]["binary_skipped"] == 1
+    assert rec["counts"]["excluded_dirs"] == 2
+    ok = SR.scan(39201, 39206, [docs], [run_dir], known + [{"path": str(docs / "sub" / "b.json"), "numbers": [39203],
+                                                            "reason": "テスト"}])
+    assert ok["result"] == "no_unknown"
+    assert SR.scan(39201, 39206, [docs / "link.md"], [], [])["result"] == "stopped"
+    assert SR.scan(39201, 39206, [run_dir], [run_dir], [])["result"] == "stopped"
+    assert SR.scan(39201, 39206, [docs / "sealed"], [], [])["result"] == "stopped"
+    os.mkfifo(docs / "fifo")
+    assert SR.scan(39201, 39206, [docs], [run_dir], [])["result"] == "stopped"     # 判断できないものがあれば止める
+
+
+def test_the_local_seed_check_cli_writes_the_record_once(tmp_path, capsys) -> None:
+    (tmp_path / "d").mkdir()
+    (tmp_path / "d" / "x.md").write_text("39001\n")
+    record = tmp_path / "rec.json"
+    code = SR.main(["--first", "39001", "--last", "39200", "--target", str(tmp_path / "d"), "--record", str(record)])
+    assert code == 1 and json.loads(record.read_text())["unknown"][0]["numbers"] == [39001]
+    out = json.loads(capsys.readouterr().out)
+    assert set(out) == {"result", "counts", "unknown_paths"}
+    with pytest.raises(FileExistsError):
+        SR.main(["--first", "39001", "--last", "39200", "--target", str(tmp_path / "d"), "--record", str(record)])
