@@ -5,9 +5,14 @@ gate.py の scan_seed_mentions（study3.py が札の前に行う）。ChatGPT �
 #227 の再審査 6323981983）に従う。
 
 守ること
-- 読むのは、先に決めた対象（--target）の中の通常のファイルだけ。対象そのものが symlink・除外の場所の中なら、何も読まずに止める
+- 読むのは、許した根（--allowed-root：公開の記録・技術の要約・既知の文書の場所）の中の、先に決めた対象（--target）の中の
+  通常のファイルだけ。対象が許した根の外、対象か祖先のどれかが symlink（実の道と絶対の道が違う）、除外の場所の中のどれかなら、
+  何も読まずに止める
 - symlink はたどらない（ファイルもディレクトリも、symlink なら読まずに数える）。名前で除く場所（封印 sealed・.git・
-  __pycache__・資格情報の場所）と、--exclude-root の場所（実行の場所・封印を持つ出力の場所など）には入らない
+  __pycache__・資格情報の場所）と、--exclude-root の場所（実行の場所・封印を持つ出力の場所など。実の道でも照らす）には入らない
+- 開く前に、ファイルごとに、祖先を含めて symlink がないこと（実の道 ＝ 絶対の道）、実の道が除外の中でないこと、別名がないこと
+  （ハードリンクの数が 1、対象の根と同じ装置）を確かめ、O_NOFOLLOW で開いて、開いたものが確かめたもの（装置・inode）と同じ
+  ことを確かめる。別名の疑い（ハードリンク・別の装置）は、読まずに数え、照合を「止めた」にする
 - 通常のファイルでも symlink でもないもの、読めないものは、読まずに数え、照合を「止めた」にする（除外を判断できない）
 - 出すのは、一致したファイルの道と数だけ（中身を出さない。grep -I と同じく、NUL を含むファイルは読まない扱いで数える）
 - 既知の出現（道・数・理由）と照らし、未知があれば「未知あり」。どちらでも、範囲・対象・除外・数・未知の有無を記録に書く
@@ -37,29 +42,45 @@ def _inside(path: Path, roots: list[Path]) -> bool:
     return any(path == r or r in path.parents for r in roots)
 
 
-def scan(first: int, last: int, targets: list[Path], exclude_roots: list[Path], known: list[dict]) -> dict:
-    """対象を照合し、記録（公開してよい欄だけ）を返す。対象の道は呼んだ側の綴りのまま、絶対の道で書く。"""
+def _real(path: Path) -> Path:
+    return Path(os.path.realpath(path))
+
+
+def scan(first: int, last: int, targets: list[Path], exclude_roots: list[Path], known: list[dict],
+         allowed_roots: list[Path] | None = None) -> dict:
+    """対象を照合し、記録（公開してよい欄だけ）を返す。対象の道は呼んだ側の綴りのまま、絶対の道で書く。
+    allowed_roots が None のときは、対象そのものを許した根とする（契約テストと、対象を一つずつ決めた呼び出しのため）。"""
     pat = pattern_for(first, last)
     excluded = [Path(os.path.abspath(r)) for r in exclude_roots]
+    excluded_real = excluded + [_real(r) for r in excluded]
+    allowed = [Path(os.path.abspath(r)) for r in (allowed_roots if allowed_roots is not None else targets)]
     counts = {"files_read": 0, "symlinks_skipped": 0, "binary_skipped": 0, "unreadable": 0, "other": 0,
-              "excluded_dirs": 0}
+              "excluded_dirs": 0, "aliased": 0}
     matches: dict[str, set[int]] = {}
     stopped = []
+    for a in allowed:
+        if _real(a) != a or any(part in EXCLUDED_NAMES for part in a.parts) or _inside(a, excluded_real):
+            stopped.append(f"許した根が symlink を含むか除外の場所の中：{a}")
     for t in targets:
         target = Path(os.path.abspath(t))
-        if target.is_symlink() or _inside(target, excluded) or any(p in EXCLUDED_NAMES for p in target.parts):
-            stopped.append(f"対象が symlink か除外の場所の中：{target}")
+        if not _inside(target, allowed):
+            stopped.append(f"対象が許した根の外：{target}")
+            continue
+        if target.is_symlink() or _real(target) != target or _inside(target, excluded_real) \
+                or any(p in EXCLUDED_NAMES for p in target.parts):
+            stopped.append(f"対象か祖先が symlink、または除外の場所の中：{target}")
             continue
         if not target.exists():
             stopped.append(f"対象がない：{target}")
             continue
+        device = os.lstat(target).st_dev
         walker = [(str(target.parent), [], [target.name])] if target.is_file() else \
             os.walk(target, followlinks=False, onerror=lambda e: stopped.append(f"一覧を読めない：{e.filename}"))
         for root, dirs, files in walker:
             keep = []
             for d in dirs:
                 p = Path(root, d)
-                if d in EXCLUDED_NAMES or _inside(p, excluded):
+                if d in EXCLUDED_NAMES or _inside(p, excluded_real):
                     counts["excluded_dirs"] += 1
                 elif p.is_symlink():
                     counts["symlinks_skipped"] += 1
@@ -68,26 +89,37 @@ def scan(first: int, last: int, targets: list[Path], exclude_roots: list[Path], 
             dirs[:] = keep
             for name in files:
                 p = Path(root, name)
-                if name in EXCLUDED_NAMES or _inside(p, excluded):
+                if name in EXCLUDED_NAMES or _inside(p, excluded_real):
                     continue
                 try:
-                    mode = os.lstat(p).st_mode
+                    st = os.lstat(p)
                 except OSError:
                     counts["unreadable"] += 1
                     continue
-                if stat.S_ISLNK(mode):
+                if stat.S_ISLNK(st.st_mode):
                     counts["symlinks_skipped"] += 1
                     continue
-                if not stat.S_ISREG(mode):
+                if not stat.S_ISREG(st.st_mode):
                     counts["other"] += 1
+                    continue
+                real = _real(p)
+                if real != p or _inside(real, excluded_real) or not _inside(real, allowed):
+                    counts["aliased"] += 1                  # 祖先の symlink・除外の実体：読まない
+                    continue
+                if st.st_nlink != 1 or st.st_dev != device:
+                    counts["aliased"] += 1                  # ハードリンク・別の装置（別名の疑い）：読まない
                     continue
                 try:
                     fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW)
-                    with os.fdopen(fd, "rb") as f:
-                        data = f.read()
                 except OSError:
                     counts["unreadable"] += 1
                     continue
+                with os.fdopen(fd, "rb") as f:
+                    opened = os.fstat(f.fileno())
+                    if (opened.st_dev, opened.st_ino) != (st.st_dev, st.st_ino):
+                        counts["aliased"] += 1              # 確かめた後に入れ替わった：読まない
+                        continue
+                    data = f.read()
                 if b"\0" in data[:BINARY_PROBE]:
                     counts["binary_skipped"] += 1
                     continue
@@ -101,8 +133,11 @@ def scan(first: int, last: int, targets: list[Path], exclude_roots: list[Path], 
     unknown = [u for u in unknown if u["numbers"]]
     if counts["unreadable"] or counts["other"]:
         stopped.append("読めないもの・通常のファイルでないものがある（除外を判断できない）")
+    if counts["aliased"]:
+        stopped.append("別名の疑い（祖先の symlink・ハードリンク・別の装置・入れ替わり）がある（読まずに止めた）")
     result = "stopped" if stopped else ("unknown_found" if unknown else "no_unknown")
     return {"range": [first, last], "targets": [str(Path(os.path.abspath(t))) for t in targets],
+            "allowed_roots": [str(a) for a in allowed],
             "exclude_names": sorted(EXCLUDED_NAMES), "exclude_roots": [str(r) for r in excluded],
             "pattern": "数の前後が英数字・下線でない一致（語の境界）", "counts": counts,
             "matches": [{"path": p, "numbers": sorted(ns)} for p, ns in sorted(matches.items())],
@@ -115,13 +150,15 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="0045 の seed の範囲の手元の照合（先に決めた対象だけ）")
     parser.add_argument("--first", type=int, required=True)
     parser.add_argument("--last", type=int, required=True)
+    parser.add_argument("--allowed-root", type=Path, action="append", required=True,
+                        help="許した根（公開の記録・技術の要約・既知の文書の場所）。対象はこの中だけ")
     parser.add_argument("--target", type=Path, action="append", required=True)
     parser.add_argument("--exclude-root", type=Path, action="append", default=[])
     parser.add_argument("--known", type=Path, help="既知の出現の JSON（[{path, numbers, reason}]）")
     parser.add_argument("--record", type=Path, required=True, help="記録を書く道（まだないファイル）")
     args = parser.parse_args(argv)
     known = json.loads(args.known.read_text(encoding="utf-8")) if args.known else []
-    rec = scan(args.first, args.last, args.target, args.exclude_root, known)
+    rec = scan(args.first, args.last, args.target, args.exclude_root, known, args.allowed_root)
     with open(args.record, "x", encoding="utf-8") as f:
         json.dump(rec, f, ensure_ascii=False, indent=1)
         f.write("\n")

@@ -4,11 +4,14 @@
 全体を無効にする（量を見る前に、確認の真偽だけから。study3.py）。0042 の analyze.py の O2〜O15 を、29 系・12 本・二つの世界に
 延ばしたもの（N と D に関わるものは除く）。OP1（契約テスト）は、承認の記録の照合として、札の前に study3.py が確かめる。
 
-盲検：容量の試験・smoke・本番の測定の段（Expected.full が偽）では、現象の量（s・T・S・I・δ・Δ）を計算しない。OP13 は、
-層 A と層 B の数え直しの整合と Σ の SHA-256 だけを確かめる（P_E の重みの記録と Σ の一致は OP11 がビット単位で確かめる）。
-解析の段（full が真）では、量の前に同じ確認をすべてやり直し、OP13 で s・T・S・I・δ を二つの道で計算して照らし、構造的な 0・
-恒等の札の前提（T ＝ 0）を確かめる。OP4 の k*（E の最初の決まった窓の番号）は SE-T2 の確かめに要るので、どの段でも使う（表示・
-保存しない）。
+二つに分ける（#228 の審査 6331820300 の A）
+- check_individual：技術の確認（記録の形・meta・OP2〜OP12、OP13 のうち層 A・層 B の数え直しと Σ の SHA-256、OP14）。現象の量
+  （s・T・S・I・δ・Δ）の関数を一切呼ばない。どの段でも、全個体に先に当てる
+- arithmetic_problems：OP13 の算術の照合（s・T・S・I・δ_C・Δ・δ_R を二つの独立の道で計算して照らし、構造の札の前提 T ＝ 0 を
+  確かめる）。解析の段で、全個体の技術の確認と封印の照合がすべて通った後にだけ呼ぶ。計算した値は返さず、照合の真偽の理由
+  だけを返す（中間の値は非公開で、保存しない）
+OP4 の k*（E の最初の決まった窓の番号）は SE-T2 の確かめに要るので、技術の確認でも使う（表示・保存しない）。重みの一致は、
+固定の設計どおり binary64 のビット単位で比べる（study3_analysis.bitwise_equal）。
 
 返すのは 確認の名 → 合わなかった理由の列（理由は系の名と欄の名だけで、量の値を書かない）。
 """
@@ -70,19 +73,20 @@ class Expected:
     forbidden: tuple[tuple[int, int], ...]        # 重なってはいけない範囲（ほかの予約・使用済み）
     prereg_sha256: str
     checked_files: dict[str, str]                 # 名 → SHA-256（事前登録を含む六つ）
-    full: bool = False                            # 解析の段だけ真（現象の量を使う OP13 の照合を含める）
+    tool_files: dict[str, str]                    # 道の名 → SHA-256（承認の記録と同じ）
+    measurement_commit: str                       # 承認の記録の測定の commit
     manifests: dict[str, dict] = field(default_factory=dict)       # 設計図 → {"wiring", "brain_values"}
     numbers: dict[str, float] = field(default_factory=dict)        # w_min・w_max・w0
     f1_tolerance: Fraction = Fraction(1, 10 ** 12)
 
 
-def make_expected(plan, record_step: str, seeds, forbidden, prereg_sha256: str, checked_files: dict, *,
-                  full: bool) -> Expected:
+def make_expected(plan, record_step: str, seeds, forbidden, prereg_sha256: str, checked_files: dict,
+                  tool_files: dict, measurement_commit: str) -> Expected:
     manifests = {c: M.M42._jsonable({"wiring": M.K4.wiring_of_manifest(M.K4.expected_manifest(c)),
                                      "brain_values": M.K4.brain_values_of_manifest(M.K4.expected_manifest(c))})
                  for c in ("K4", "K3")}
     return Expected(plan, record_step, tuple(seeds), tuple(tuple(r) for r in forbidden), prereg_sha256,
-                    dict(checked_files), full, manifests, M.manifest_numbers("K4"))
+                    dict(checked_files), dict(tool_files), measurement_commit, manifests, M.manifest_numbers("K4"))
 
 
 # ---- 基準の小さな道具 ---------------------------------------------------------------------------------------------
@@ -230,6 +234,8 @@ def _op2(data, exp: Expected, out) -> None:
     plan = exp.plan
     if meta["prereg_sha256"] != exp.prereg_sha256 or meta["checked_files"] != exp.checked_files:
         out.append("meta の事前登録・照合したファイルの SHA-256 が承認の値と違う")
+    if meta["tool_files"] != exp.tool_files or meta["measurement_commit"] != exp.measurement_commit:
+        out.append("meta の道具のファイルの SHA-256 か測定の commit が承認の値と違う")
     if run["roles"] != expected_roles(run["seed"]):
         out.append("役が役の流れ（as2b-roles-{seed}、R ＝ s4）の期待と違う")
     units = {"K4": ("s1", "s2", "s3", "s4"), "K3": ("s1", "s2", "s3")}
@@ -347,7 +353,7 @@ def _op4(run, exp: Expected, out) -> None:
                 out.append(f"{g}：E に決まった窓がないのに、最初の意図の Σ がある")
             if sigma_paths(ra["sigma_end"], rb["sigma_end"]) != [("world", "rule", "rule_c")]:
                 out.append(f"{g}：k* がない個体で、P_E の Σ の違いが規則 c だけではない")
-            if run["boundary"]["W"][f"B_{g}_A1"] != run["boundary"]["W"][f"B_{g}_A2"]:
+            if not AN.bitwise_equal(run["boundary"]["W"][f"B_{g}_A1"], run["boundary"]["W"][f"B_{g}_A2"]):
                 out.append(f"{g}：k* がない個体で、W^{{A1}} と W^{{A2}} が違う")
             for key in ("activity", "sensory", "layer_a"):
                 if ra[key] != rb[key]:
@@ -481,7 +487,7 @@ def _op7(run, exp: Expected, out) -> None:
 def _op8(run, exp: Expected, out) -> None:
     """SE-T4・SE-T7：tr は Wc と同じ。W^{A1} ＝ W^{A2}（構造上の恒等・k* なし）なら Wd も Wc と同じ。"""
     for g in M.K4_GROUPS:
-        same = run["boundary"]["W"][f"B_{g}_A1"] == run["boundary"]["W"][f"B_{g}_A2"]
+        same = AN.bitwise_equal(run["boundary"]["W"][f"B_{g}_A1"], run["boundary"]["W"][f"B_{g}_A2"])
         for c in M.RULES:
             pairs = [(f"G_{g}_{c}_Wc", f"G_{g}_{c}_tr")] + ([(f"G_{g}_{c}_Wc", f"G_{g}_{c}_Wd")] if same else [])
             for a, b in pairs:
@@ -573,7 +579,7 @@ def _op11(run, exp: Expected, out) -> None:
             out.append(f"S0：{n} の世界に残る予約が、U の手がかりちょうど（結果の予約なし）ではない")
         if s["interventions"] != EMPTY_INTERVENTIONS:
             out.append(f"S1：{n} に介入がある")
-        if n in M.BODIES and run["boundary"]["W"][n] != weights_of(s):
+        if n in M.BODIES and not AN.bitwise_equal(run["boundary"]["W"][n], weights_of(s)):
             out.append(f"S1：{n} の重みの記録が P_E の Σ の重みと違う")
         if rec["sigma_end_sha256"] != M.M42.sigma_sha256(s):
             out.append(f"{n}：P_E の Σ の SHA-256 が値と合わない")
@@ -640,8 +646,8 @@ def written_out(s: Mapping) -> dict:
 
 
 def _op13(run, exp: Expected, out) -> None:
-    """保存した層 A から数え直した窓の結末・n_U・#A1・#A2・s が層 B と一致し、保存した P_E の Σ から計算し直した δ・Δ、
-    保存した s から計算し直した T・S・I が、解析の計算と一致する。構造的な 0・恒等の札の前提（T ＝ 0）を確かめる。"""
+    """OP13 の技術の部分：保存した層 A の窓ごとの欄が整合し、層 A から数えた窓ごとの行動 ID が層 B の意図の記録と一対一で、
+    終わりの Σ の SHA-256 が値と合う（量を計算しない。量の照合は arithmetic_problems）。"""
     plan = exp.plan
     wins = [tuple(w) for w in windows(plan)]
     for n in M.SYSTEMS:
@@ -662,31 +668,68 @@ def _op13(run, exp: Expected, out) -> None:
                 out.append(f"{n}：層 A から数えた窓ごとの行動 ID が、層 B の意図の記録と違う")
         if rec["sigma_end_sha256"] != M.M42.sigma_sha256(rec["sigma_end"]):
             out.append(f"{n}：終わりの Σ の SHA-256 が値と合わない")
-    if out or not exp.full:                # 測定の段（盲検）では、ここから先の量を計算しない
-        return
+
+
+def written_out_weights(run: Mapping) -> dict:
+    """δ_C・Δ・δ_R の定義の書き下し（study3_analysis と独立に、P_E の Σ の接続の値から、Unit の ID で直接読む）。"""
+    out: dict = {"delta_C": {}, "delta_R": {}}
+    for key, g in (("W_C", "K4WC"), ("W_R", "K4WR"), ("K3", "K3WC")):
+        r = run["roles"]["K3" if g == "K3WC" else "K4"]
+        sig = {c: run["bodies"][f"B_{g}_{c}"]["sigma_end"]["connections"] for c in M.RULES}
+
+        def w(c: str, a: str, b: str, sig: dict = sig) -> Fraction:
+            return Fraction(sig[c][f"{a}.main->{b}"]["weight"])
+        q1 = w("A1", r["cue"], r["source1"]) - w("A2", r["cue"], r["source1"])
+        q2 = w("A1", r["cue"], r["source2"]) - w("A2", r["cue"], r["source2"])
+        out["delta_C"][key] = {"q1": q1, "q2": q2, "delta": q1 - q2}
+        if key != "K3":
+            r1 = w("A1", "s4", r["source1"]) - w("A2", "s4", r["source1"])
+            r2 = w("A1", "s4", r["source2"]) - w("A2", "s4", r["source2"])
+            out["delta_R"][key] = {"r1": r1, "r2": r2, "delta": r1 - r2}
+    out["Delta"] = out["delta_C"]["W_R"]["delta"] - out["delta_C"]["W_C"]["delta"]
+    return out
+
+
+def arithmetic_problems(run: Mapping, exp: Expected) -> list[str]:
+    """OP13 の算術の照合（解析の段で、全個体の技術の確認と封印の照合がすべて通った後にだけ呼ぶ）。
+
+    保存した層 A から数え直した s から、T・S・I を定義の書き下しと解析の関数の二つの道で計算して照らす。P_E の Σ から書き下した
+    δ_C（三つ）・Δ・δ_R を、境界の記録の W から計算する解析の値と照らす。構造的な 0（k* なし）・構造上の恒等（12 本がビット単位で
+    一致）の個体では T が 0（か NA）で、区分が前提と合うことを確かめる。返すのは合わなかった理由だけ（値を返さない・残さない）。
+    """
+    out: list[str] = []
+    plan = exp.plan
     s = {n: AN.share(AN.counts(run["clones"][n]["layer_a"], plan.e_windows + 1, plan.count)) for n in M.CLONES}
     q = AN.quantities(s)
     if q != written_out(s):
         out.append("層 A から数え直した s からの T・S・I が、定義を書き下した計算と違う")
-    w = run["boundary"]["W"]
-    roles = run["roles"]
-    for world, g in (("W_C", "K4WC"), ("W_R", "K4WR"), ("K3", "K3WC")):
-        r = roles["K3" if g == "K3WC" else "K4"]
-        from_sigma = [AN.weights_by_role(weights_of(run["bodies"][f"B_{g}_{c}"]["sigma_end"]), r) for c in M.RULES]
-        from_w = [AN.weights_by_role(w[f"B_{g}_{c}"], r) for c in M.RULES]
-        if AN.delta_c(*from_sigma) != AN.delta_c(*from_w):
-            out.append(f"{world}：P_E の Σ から計算し直した δ_C が、境界の記録の W からの δ_C と違う")
     ind = AN.individual(run)
-    if {k: ind[k] for k in ("T", "S", "I")} != {k: q[k] for k in ("T", "S", "I")} or ind["s"] != s:
-        out.append("解析の 1 個体の量が、数え直した s からの量と違う")
+    if ind["s"] != s or {k: ind[k] for k in ("T", "S", "I")} != {k: q[k] for k in ("T", "S", "I")}:
+        out.append("解析の 1 個体の s・T・S・I が、数え直した s からの量と違う")
+    wo = written_out_weights(run)
+    if any(ind["delta_C"][k] != wo["delta_C"][k] for k in ("W_C", "W_R", "K3")):
+        out.append("P_E の Σ から書き下した δ_C が、境界の記録の W からの解析の δ_C と違う")
+    if ind["Delta"] != wo["Delta"]:
+        out.append("P_E の Σ から書き下した Δ が、解析の Δ と違う")
+    if any(ind["delta_R"][k] != wo["delta_R"][k] for k in ("W_C", "W_R")):
+        out.append("P_E の Σ から書き下した δ_R が、解析の δ_R と違う")
     for world in ("W_C", "W_R"):
-        cls = ind["class_T"][world]
         g = M.WORLD_GROUP[world]
-        structural = ind["k_star"][g] is None or ind["W_equal"][g]
-        if structural and q["T"][world]["sum"] not in (None, 0):
-            out.append(f"{world}：構造的な 0・恒等の前提（k* なし、または 12 本が一致）なのに T が 0 でない")
-        if cls in ("structural_zero", "structural_identity") and not structural:
+        k_star = AN.k_star(run["bodies"][f"B_{g}_A1"]["layer_a"], plan.e_windows)
+        identity = AN.bitwise_equal(run["boundary"]["W"][f"B_{g}_A1"], run["boundary"]["W"][f"B_{g}_A2"])
+        total = q["T"][world]["sum"]
+        if (k_star is None or identity) and total not in (None, 0):
+            out.append(f"{world}：構造的な 0・恒等の前提（k* なし、または 12 本がビット単位で一致）なのに T が 0 でない")
+        want = ("undefined" if total is None else "structural_zero" if k_star is None else
+                "structural_identity" if identity else None)
+        cls = ind["class_T"][world]
+        if want is not None and cls != want:
+            out.append(f"{world}：T の区分が前提（NA・k* なし・恒等）と合わない")
+        if want is None and cls in ("structural_zero", "structural_identity"):
             out.append(f"{world}：構造の札の前提が確かめられない")
+        if ind["class_S"][world] in ("structural_zero", "structural_identity"):
+            out.append(f"{world}：S に構造の札が付いている")
+    return out
 
 
 def _op14(seed: int, exp: Expected, out) -> None:

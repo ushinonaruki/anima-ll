@@ -1,29 +1,41 @@
-"""実験 0045 ③ の外部の計測と監督（道具の外の一つの版。容量の試験・smoke・本番・解析で同じものを使う）。
+"""実験 0045 ③ の外部の計測と監督、外部の受理の機械的な照合（道具の外の一つの版。容量の試験・smoke・本番・解析で同じものを使う）。
 
 関門の monitor v3（approvals/gate.json の procedure に全文と SHA-256 を固定したもの）を、承認の記録の道と段の名前だけを引数に
-した一つの版にした。各段の承認の記録は、このファイルの SHA-256（道具のファイルの一つ）で参照する。
+した一つの版にした。各段の承認の記録は、このファイルの SHA-256（道具のファイルの一つ、monitor_sha256）で参照する。
 
-study3.py の段を、新しいセッションで一度だけ起動し、起動から終了までの経過と資源を測って --record の場所に書く。
-上限（固定の設計の resource_limits：段ごとの時間、各プロセス 2 GiB、全プロセスの和 4 GiB、記録 1 GB）を越えたときは、
-このセッションのプロセスだけを止める。v3 から足したもの（Gemini さんの外部監査、ChatGPT さんの 2026-12-13 の返答）：
-- 実効の cgroup：/proc/self/mountinfo と /proc/self/cgroup から、v1 の memory 階層と v2（cgroup2）の両方を探し、自分の cgroup
-  と祖先のすべての上限を読む。実効の上限（最小）と、祖先ごとの余裕（上限 − 使用）の最小を記録する。memory の階層が見えない、
-  自分の階で読めない、余裕が全プロセスの和の上限より小さい、のどれかなら起動しない（fail-closed）
-- 容量の取得の失敗を 0 と扱わない：出力の場所の大きさの stat に失敗したら止める（disk_unreadable）。/proc の status が
-  存在するプロセスで読めなければ止める（proc_unreadable）。起動の前のメモリ・ディスクの空きが読めなければ起動しない
-- 残るプロセス：止めるのは、このセッション（起動した子のセッション番号）で、子より後に生まれたプロセスだけ。シグナルを送った
-  数（stopped）と、送った後にも残った数（remaining）を分けて記録する。正常な終了の後に残っていたものも同じ形で数える
+【計測（既定）】study3.py の段を、新しいセッションで一度だけ起動し、起動から終了までの経過と資源を測って --record の場所の
+external.json に書く。上限（固定の設計の resource_limits：段ごとの時間、各プロセス 2 GiB、全プロセスの和 4 GiB、記録 1 GB）を
+越えたときは、このセッションのプロセスだけを止める。
+- 実効の cgroup：/proc/self/mountinfo と /proc/self/cgroup から、v1 の memory 階層と、memory を制御する v2（根の
+  cgroup.controllers に memory がある cgroup2）を探し、自分の cgroup と祖先のすべての階の上限と使用を読む。取り付けの根が "/"
+  でない（祖先が見えない）ときは hidden_ancestors として記録して起動しない。途中の階のファイルがないときは「分からない」として
+  起動しない。ないのを許すのは、本当の v2 の根（取り付けの根が "/" の階層の根）の memory.max だけ
+- 容量の取得の失敗を 0 と扱わない：/proc の status で VmRSS・VmHWM がないときは、そのプロセスがもう消えた（stat がない・
+  ゾンビ）ときだけ数えず、ほかは読めない（proc_unreadable）として止める。ディスクの大きさは、--out・--record（この計測の記録）・
+  解析の --input の和で見る（固定の範囲）。どれかの stat・一覧に失敗したら止める（disk_unreadable）。まだない --out は 0 バイト
+- 止めるのは、このセッション（起動した子のセッション番号）で、子より後に生まれたプロセスだけ。子の生まれた時刻が読めない
+  （born が None）ときは止めない（identity_unknown を記録して受理しない）。止める直前に pidfd でプロセスを押さえ、セッション
+  番号と生まれた時刻を読み直し、その pidfd が生きていることを確かめてから、その pidfd にだけ SIGKILL を送る
+- 終わりに monitor_verdict（clean と問題の区分の列）を書く。終わりの値が null、子の cgroup が monitor と違う、OOM の停止の数が
+  増えた・分からない、プロセスが残った、上限を越えた、monitor が止めた、のどれかなら clean でなく、終了の値は 0 でない（3）
 読むのは /proc の stat・status・comm・cgroup、/proc/meminfo、/proc/self/mountinfo、cgroup のメモリの上限・使用・OOM の数、
-ディスクの空き、出力の場所のファイルの大きさ（lstat）と「individual_」で始まる名前の数、承認の記録とこのファイルの SHA-256
+ディスクの空き、決めた場所のファイルの大きさ（lstat）と「individual_」で始まる名前の数、承認の記録とこのファイルの SHA-256
 （バイトの SHA-256 だけ）、study3.py の stdout と stderr（決めた区分に機械的に分けるだけで、中身を記録・表示しない）。
 seed を選ばず、道具の引数と出力に手を加えない。
+
+【外部の受理（accept）】走らせた後に、決めた規則（RULES・ACCEPT_CHECKS）だけで分類（OUTCOME_CLASSES）と C1〜C8・上限・監督の
+真偽を機械的に決め、外部の受理の記録（study3.EXTERNAL_KEYS の欄だけ）と、main に置く記録（records_for_main）を --dest に書く。
+monitor の stdout・stderr は空かどうかだけを見る（中身を読まない）。封印は道具と同じ方法（gate.Sealed.digest）で計算し直し、
+一致の真偽だけを出す。資源の生の値は main に置かない（上限の真偽だけ）。結果を見て分類を変えない。
 """
 
 import argparse
 import datetime
 import errno
 import hashlib
+import importlib.util
 import json
+import math
 import os
 import platform
 import resource
@@ -39,12 +51,66 @@ DISK_EVERY_POLLS = 10
 EXP = "experiments/0045_k4_forward_gate"
 TOOL = f"{EXP}/study3.py"
 FIXED = f"{EXP}/fixed_before_gate.json"
+MONITOR_REL = f"{EXP}/monitor_0045.py"
 STEPS = ("capacity", "smoke", "main", "analysis")
 WALL_KEY = {"capacity": "capacity_test", "smoke": "smoke", "main": "main_measurement", "analysis": "analysis"}
 DISK_MARGIN = 500_000_000                  # 始める前に、記録の上限に加えて空いていなければならない分
 BOUNDARIES = (1, 2)                        # 封印の個体の記録の数：1 個体目・2 個体目が書かれた標本（測定の段だけ）
 STATUSES = ("completed", "invalid", "failed", "unconfirmed")
 V1_UNLIMITED = 1 << 62                     # v1 の上限はこれ以上なら上限なし（9223372036854771712 など）
+EXIT_CLEAN, EXIT_REFUSED, EXIT_NOT_CLEAN, EXIT_MONITOR_ERROR = 0, 2, 3, 4
+
+# 終わりに null であってはいけない値（monitor_verdict）
+FINAL_KEYS = ("exit_code", "wall_seconds_to_exit", "ru_maxrss_bytes_tree", "max_process_hwm_bytes",
+              "max_session_rss_sum_bytes", "monitor_self_maxrss_bytes", "out_dir_bytes", "sealed_dir_bytes",
+              "record_dir_bytes", "disk_total_bytes", "oom_kills_before", "oom_kills_after")
+LIMIT_KEYS = ("per_process", "total", "wall", "disk", "monitor")
+
+# ---- 外部の受理の規則（結果の前に決めたもの。実装と契約テストが同じ表を使う） ----------------------------------------
+OUTCOME_CLASSES = ("not_started", "refused_before_claim", "accepted_completed", "not_accepted", "invalid", "failed",
+                   "unconfirmed", "monitor_abnormal")
+SUPERVISION_KEYS = ("monitor_exit_clean", "monitor_stdout_empty", "monitor_stderr_empty", "external_record_present",
+                    "remnants_external_zero", "monitor_verdict_clean")
+ACCEPT_CHECKS = {
+    "C1": "監督：supervision の真偽がすべて真、started が真、道具の終了の値 0、stopped_by_monitor が null、終了後に残った"
+          "プロセスが 0（leftover_after_exit と remaining_after_leftover_stop）",
+    "C2": "出力の区分：道具の stdout が json_status_completed、stderr が empty",
+    "C3": "同一性：external.json の repo_head が手元の札の head、approval_sha256 がその head の承認の記録の SHA-256 で札の "
+          "approval_sha256 と同じ、monitor_sha256 が承認の記録の monitor_sha256 と同じ、command が決めた起動の命令",
+    "C4": "公開の報告：道具の stdout がちょうど一行の JSON で、--out/public_report.json と完了の記録の public と同じ。段の公開の"
+          "形（study3._public_ok）",
+    "C5": "手元の記録と正本の札：手元の札と完了の記録のちょうど二つ。欄の組・段・状態・事前登録。final_check の欄と measured_at が "
+          "after_push。正本の札の先端が shared_attempt_commit、木が [attempt.completed.json, claim.json]、blob が手元の記録"
+          "（shared_attempt_commit・final_check を除く）と札（shared_claim_commit を除く）と同じ、親が shared_claim_commit で"
+          "木が [claim.json]、その親が repo_head。札の承認の欄（GO・測定の commit・環境・照合のファイル・道具）が承認の記録と同じ",
+    "C6": "封印：道具と同じ方法で計算し直した SHA-256 が完了の記録の sealed_sha256 と同じ。sealed_dir_bytes が "
+          "final_check.sealed_bytes と同じ",
+    "C7": "数の形と整合：final_check の 4 量と external.json の上限の照合に使う数が、真偽値でない有限の数で 0 より大きい。"
+          "peak_rss_bytes ≤ peak_rss_bytes_total。wall_seconds_to_exit ≥ final_check.wall_seconds − 0.0005",
+    "C8": "limits_within の全部が真",
+}
+LIMIT_RULES = {
+    "per_process": "max(ru_maxrss_bytes_tree, max_process_hwm_bytes, monitor_self_maxrss_bytes, final_check.peak_rss_bytes)"
+                   " ≤ 各プロセスの上限",
+    "total": "max(final_check.peak_rss_bytes_total, max_session_rss_sum_bytes) ＋ monitor_self_maxrss_bytes ≤ 全プロセスの和の上限",
+    "wall": "wall_seconds_to_exit ≤ 段の時間の上限",
+    "disk": "disk_total_bytes（--out・--record・解析の --input の和）≤ 記録の上限、sealed_dir_bytes ≤ 記録の上限（どちらも null でない）",
+    "monitor": "stopped_by_monitor が null で、monitor_verdict が clean",
+}
+RECORDS_FOR_MAIN = {   # 分類 → main に置く記録（ないものは補わない）
+    "accepted_completed": ("claim", "attempt_without_final_check", "external"),
+    "invalid": ("claim", "attempt_without_final_check", "external"),
+    "failed": ("claim", "attempt_as_written", "external"),
+    "not_accepted": ("claim", "external"),
+    "unconfirmed": ("claim", "external"),
+    "monitor_abnormal": ("claim", "external"),
+    "not_started": (),
+    "refused_before_claim": (),
+}
+REPORTABLE_EXTERNAL = ("started", "refused", "exit_code", "stopped_by_monitor", "stopped_processes",
+                       "remaining_after_stop", "leftover_after_exit", "remaining_after_leftover_stop",
+                       "max_session_processes", "mem_total_bytes", "mem_available_bytes_at_start",
+                       "disk_free_bytes_at_start", "cpu_count", "limits", "cgroup_effective_limit", "monitor_verdict")
 
 
 def now() -> str:
@@ -121,42 +187,68 @@ def _read_number(path: Path) -> int | str | None:
         return None
 
 
+def _v2_controls_memory(mount: str) -> bool | None:
+    try:
+        return "memory" in Path(mount, "cgroup.controllers").read_text().split()
+    except OSError:
+        return None
+
+
 def effective_cgroup(proc: Path = Path("/proc/self")) -> dict:
     """自分の cgroup と祖先のメモリの上限・使用・余裕。見えない・読めない階は fail-closed の材料として記録する。"""
     try:
         mounts = parse_mountinfo((proc / "mountinfo").read_text())
         paths = parse_cgroup((proc / "cgroup").read_text())
     except OSError:
-        return {"readable": False, "reason": "mountinfo_or_cgroup_unreadable", "levels": []}
-    levels = []
+        return {"readable": False, "reason": "mountinfo_or_cgroup_unreadable", "levels": [], "hierarchies": []}
+    levels, hierarchies, reasons = [], [], []
     for m in mounts:
         if m["fstype"] == "cgroup" and "memory" in m["options"] and "memory" in paths:
-            chain, files = _chain(m["mount"], m["root"], paths["memory"]), ("memory.limit_in_bytes",
-                                                                             "memory.usage_in_bytes")
-            version = "v1"
+            version, own_path, files = "v1", paths["memory"], ("memory.limit_in_bytes", "memory.usage_in_bytes")
         elif m["fstype"] == "cgroup2" and "" in paths:
-            chain, files = _chain(m["mount"], m["root"], paths[""]), ("memory.max", "memory.current")
-            version = "v2"
+            controls = _v2_controls_memory(m["mount"])
+            if controls is None:
+                hierarchies.append({"version": "v2", "mount": m["mount"], "root": m["root"], "memory": None})
+                reasons.append("v2_controllers_unreadable")
+                continue
+            if not controls:                                  # この v2 の階層は memory を制御しない（v1 との混在）
+                hierarchies.append({"version": "v2", "mount": m["mount"], "root": m["root"], "memory": False})
+                continue
+            version, own_path, files = "v2", paths[""], ("memory.max", "memory.current")
         else:
             continue
-        for depth, d in enumerate(chain or []):
+        hidden = (m["root"].rstrip("/") or "/") != "/"
+        chain = _chain(m["mount"], m["root"], own_path)
+        hierarchies.append({"version": version, "mount": m["mount"], "root": m["root"], "memory": True,
+                            "hidden_ancestors": hidden})
+        if hidden:
+            reasons.append("hidden_ancestors")                 # 取り付けの根より上の祖先の上限が見えない
+        if chain is None:
+            reasons.append("path_outside_mount_root")
+            continue
+        for depth, d in enumerate(chain):
+            is_root = depth == len(chain) - 1 and not hidden
+            present = (d / files[0]).exists()
+            if version == "v2" and is_root and not present:
+                continue                                    # 本当の v2 の根には memory.max がない（上限なし）
             limit, usage = _read_number(d / files[0]), _read_number(d / files[1])
-            has = (d / files[0]).exists()
-            if version == "v2" and not has and depth == len(chain) - 1:
-                continue                                    # v2 の根には memory.max がない（上限なし）
-            levels.append({"version": version, "path": str(d), "own": depth == 0, "present": has,
+            levels.append({"version": version, "path": str(d), "own": depth == 0, "present": present,
                            "limit": limit, "usage": usage})
-    if not levels:
-        return {"readable": False, "reason": "no_memory_controller_visible", "levels": []}
-    own_unreadable = [lv for lv in levels if lv["own"] and (not lv["present"] or lv["limit"] is None
-                                                             or lv["usage"] is None)]
-    any_unreadable = [lv for lv in levels if lv["present"] and (lv["limit"] is None or lv["usage"] is None)]
+    if not levels and not reasons:
+        return {"readable": False, "reason": "no_memory_controller_visible", "levels": [], "hierarchies": hierarchies}
+    own_bad = [lv for lv in levels if lv["own"] and (not lv["present"] or lv["limit"] is None or lv["usage"] is None)]
+    any_bad = [lv for lv in levels if not lv["present"] or lv["limit"] is None or lv["usage"] is None]
+    if own_bad:
+        reasons.insert(0, "own_level_unreadable")
+    elif any_bad:
+        reasons.insert(0, "level_unreadable")                  # 途中の階のファイルがない・読めない：分からない
+    if not any(lv["own"] for lv in levels) and "own_level_unreadable" not in reasons:
+        reasons.append("own_level_unreadable")
     numeric = [lv for lv in levels if isinstance(lv["limit"], int) and lv["limit"] < V1_UNLIMITED]
     limit = min((lv["limit"] for lv in numeric), default=None)
     headroom = min((lv["limit"] - lv["usage"] for lv in numeric if isinstance(lv["usage"], int)), default=None)
-    reason = "own_level_unreadable" if own_unreadable else ("level_unreadable" if any_unreadable else None)
-    return {"readable": reason is None, "reason": reason, "levels": levels, "effective_limit": limit,
-            "min_headroom": headroom}
+    return {"readable": not reasons, "reason": reasons[0] if reasons else None, "reasons": reasons, "levels": levels,
+            "hierarchies": hierarchies, "effective_limit": limit, "min_headroom": headroom}
 
 
 def oom_kills(info: dict) -> int | None:
@@ -189,26 +281,44 @@ def start_time(pid: int) -> int | None:
         return None
 
 
+def _gone(pid: str) -> bool:
+    """そのプロセスがもう消えた（stat がない）か、ゾンビ・終わりかけ（Z・X）か。"""
+    try:
+        return _stat_fields(pid)[0] in ("Z", "X", "x")
+    except FileNotFoundError:
+        return True
+    except OSError as exc:
+        return exc.errno in (errno.ENOENT, errno.ESRCH)
+    except (ValueError, IndexError):
+        return False
+
+
+def _read_status(pid: str) -> tuple[int | None, int | None, str]:
+    """/proc/<pid>/status の VmRSS・VmHWM（バイト。ない欄は None）と comm。"""
+    rss = hwm = None
+    for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+        if line.startswith("VmRSS:"):
+            rss = int(line.split()[1]) * 1024
+        elif line.startswith("VmHWM:"):
+            hwm = int(line.split()[1]) * 1024
+    return rss, hwm, Path(f"/proc/{pid}/comm").read_text().strip()
+
+
 def session_processes(sid: int, born_after: int | None = None) -> tuple[list[dict], int]:
     """同じセッションで（born_after があれば、その時刻以後に生まれた）生きているプロセスと、読めなかった数。
-    すでに消えたプロセス（ENOENT・ESRCH）は数えない。"""
+    すでに消えたプロセス（ENOENT・ESRCH・ゾンビ）は数えない。VmRSS・VmHWM がないのに消えていないものは読めないと数える。"""
     found, unreadable = [], 0
     for entry in os.listdir("/proc"):
         if not entry.isdigit():
             continue
         try:
             fields = _stat_fields(entry)
-            if int(fields[3]) != sid or fields[0] == "Z":
+            if int(fields[3]) != sid or fields[0] in ("Z", "X", "x"):
                 continue
-            if born_after is not None and int(fields[19]) < born_after:
+            born = int(fields[19])
+            if born_after is not None and born < born_after:
                 continue
-            rss = hwm = None
-            for line in Path(f"/proc/{entry}/status").read_text().splitlines():
-                if line.startswith("VmRSS:"):
-                    rss = int(line.split()[1]) * 1024
-                elif line.startswith("VmHWM:"):
-                    hwm = int(line.split()[1]) * 1024
-            comm = Path(f"/proc/{entry}/comm").read_text().strip()
+            rss, hwm, comm = _read_status(entry)
         except (FileNotFoundError, ProcessLookupError):
             continue
         except OSError as exc:
@@ -219,26 +329,54 @@ def session_processes(sid: int, born_after: int | None = None) -> tuple[list[dic
         except (ValueError, IndexError):
             unreadable += 1
             continue
-        found.append({"pid": int(entry), "comm": comm, "rss": rss or 0, "hwm": hwm or 0})
+        if rss is None or hwm is None:
+            if not _gone(entry):
+                unreadable += 1                              # 生きているのに読めない：0 と扱わない
+            continue
+        found.append({"pid": int(entry), "comm": comm, "rss": rss, "hwm": hwm, "born": born})
     return found, unreadable
 
 
+def kill_verified(pid: int, sid: int, born: int) -> bool:
+    """pidfd で押さえてから、セッション番号と生まれた時刻を読み直し、その pidfd が生きていることを確かめて SIGKILL を送る。
+    どれかが合わない・確かめられないときは送らない（ほかのプロセスに送らない）。"""
+    if not (hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal")):
+        return False
+    try:
+        fd = os.pidfd_open(pid)
+    except OSError:
+        return False
+    try:
+        fields = _stat_fields(str(pid))
+        if int(fields[3]) != sid or int(fields[19]) < born:
+            return False
+        signal.pidfd_send_signal(fd, 0)                     # 読んだ stat が、押さえたプロセスのものであること
+        signal.pidfd_send_signal(fd, signal.SIGKILL)
+        return True
+    except (OSError, ValueError, IndexError):
+        return False
+    finally:
+        os.close(fd)
+
+
 def stop_session(sid: int, born_after: int | None) -> dict:
-    """このセッションの（子より後に生まれた）プロセスだけを SIGKILL で止める。送った数と、送った後に残った数を分ける。"""
+    """このセッションの（子より後に生まれた）プロセスだけを止める。送った数と、送った後に残った数を分ける。
+    born_after が None なら止めない（identity_unknown）。"""
+    if born_after is None:
+        procs, unreadable = session_processes(sid, None)
+        return {"found_or_stopped": 0, "remaining": len(procs), "unreadable": unreadable, "identity_unknown": True}
     signalled: set[int] = set()
     for _ in range(50):
         procs, _bad = session_processes(sid, born_after)
         if not procs:
             break
         for p in procs:
-            try:
-                os.kill(p["pid"], signal.SIGKILL)
+            if kill_verified(p["pid"], sid, born_after):
                 signalled.add(p["pid"])
-            except ProcessLookupError:
-                pass
         time.sleep(0.02)
     remaining, unreadable = session_processes(sid, born_after)
-    return {"found_or_stopped": len(signalled), "remaining": len(remaining), "unreadable": unreadable}
+    return {"found_or_stopped": len(signalled), "remaining": len(remaining), "unreadable": unreadable,
+            "identity_unknown": False}
 
 
 def self_rss() -> int:
@@ -262,6 +400,26 @@ def tree_bytes(path: Path) -> int | None:
             except OSError as exc:
                 errors.append(exc)
     return None if errors else total
+
+
+def scope_bytes(path: Path) -> int | None:
+    """決めた範囲の一つの場所の大きさ。まだない場所は 0。実のディレクトリでない・読めないなら None。"""
+    if not os.path.lexists(path):
+        return 0
+    if path.is_symlink() or not path.is_dir():
+        return None
+    return tree_bytes(path)
+
+
+def disk_total(paths: list[Path]) -> int | None:
+    """固定の範囲（--out・--record・解析の --input）の大きさの和。どれかが読めなければ None。"""
+    total = 0
+    for p in paths:
+        b = scope_bytes(p)
+        if b is None:
+            return None
+        total += b
+    return total
 
 
 def individual_count(sealed: Path) -> int | None:
@@ -327,7 +485,66 @@ def preflight(limits: dict, out: Path, record: Path, cgroup: dict) -> str | None
     return None
 
 
-def main() -> int:
+def _num(x) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+
+
+def monitor_limits_within(r: dict, limits: dict, final_check: dict | None = None) -> dict:
+    """上限の各項目の真偽（LIMIT_RULES）。欠ける・数でないなら偽。final_check があれば、その量も式に入れる。"""
+    fc = final_check or {}
+    per = [r.get("ru_maxrss_bytes_tree"), r.get("max_process_hwm_bytes"), r.get("monitor_self_maxrss_bytes")]
+    tot = [r.get("max_session_rss_sum_bytes")]
+    if final_check is not None:
+        per.append(fc.get("peak_rss_bytes"))
+        tot.append(fc.get("peak_rss_bytes_total"))
+    own = r.get("monitor_self_maxrss_bytes")
+    verdict = r.get("monitor_verdict")
+    return {
+        "per_process": all(_num(x) for x in per) and max(per) <= limits["per_process_bytes"],
+        "total": all(_num(x) for x in tot) and _num(own) and max(tot) + own <= limits["total_bytes"],
+        "wall": _num(r.get("wall_seconds_to_exit")) and r["wall_seconds_to_exit"] <= limits["deadline_seconds"],
+        "disk": _num(r.get("disk_total_bytes")) and _num(r.get("sealed_dir_bytes"))
+                and r["disk_total_bytes"] <= limits["disk_bytes"] and r["sealed_dir_bytes"] <= limits["disk_bytes"],
+        "monitor": r.get("stopped_by_monitor") is None and (verdict is None or verdict.get("clean") is True),
+    }
+
+
+def monitor_verdict(r: dict, limits: dict) -> dict:
+    """monitor 自身の判定。clean でなければ終了の値を 0 にしない。問題は決めた区分の名前だけ（値を入れない）。"""
+    problems = []
+    if not r.get("started"):
+        return {"clean": False, "problems": ["not_started"]}
+    problems += [f"final_null_{k}" for k in FINAL_KEYS if not _num(r.get(k))]
+    if r.get("child_cgroup_same_as_monitor") is not True:
+        problems.append("child_cgroup_not_same_or_unknown")
+    before, after = r.get("oom_kills_before"), r.get("oom_kills_after")
+    if _num(before) and _num(after) and after != before:
+        problems.append("oom_kills_increased")
+    if r.get("cgroup_after_readable") is not True:
+        problems.append("cgroup_after_unreadable")
+    if r.get("stopped_by_monitor") is not None:
+        problems.append("stopped_by_monitor")
+    for key in ("remaining_after_stop", "remaining_after_leftover_stop", "unreadable_at_stop", "leftover_after_exit"):
+        if r.get(key) != 0:
+            problems.append(f"processes_{key}")
+    if r.get("identity_unknown") is not False:
+        problems.append("identity_unknown")
+    within = monitor_limits_within({**r, "monitor_verdict": None}, limits)
+    problems += [f"limit_{k}" for k in ("per_process", "total", "wall", "disk") if within[k] is not True]
+    return {"clean": not problems, "problems": problems}
+
+
+def tool_command(repo: Path, step: str, out: Path, inp: Path | None, execute: bool) -> list[str]:
+    command = [sys.executable, "-I", str(repo / TOOL), "--step", step]
+    if execute:
+        command.append("--execute")
+    command += ["--out", str(out)]
+    if inp is not None:
+        command += ["--input", str(inp)]
+    return command
+
+
+def run(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="0045 ③ の外部の計測と監督（一つの版）")
     parser.add_argument("--repo", type=Path, required=True, help="正本の main の専用の clone")
     parser.add_argument("--step", choices=STEPS, required=True)
@@ -336,28 +553,30 @@ def main() -> int:
     parser.add_argument("--input", type=Path, help="解析の段だけ：study3.py の --input")
     parser.add_argument("--record", type=Path, required=True, help="この計測の記録の場所（まだない場所）")
     parser.add_argument("--no-execute", action="store_true", help="直前の確かめ：study3.py を --execute なしで起動する")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.approval != f"{EXP}/approvals/study3_{args.step}.json":
         print("承認の記録の道が段と合わない", file=sys.stderr)
-        return 2
+        return EXIT_REFUSED
+    if (args.input is not None) != (args.step == "analysis"):
+        print("--input は解析の段にだけ、必ず付ける", file=sys.stderr)
+        return EXIT_REFUSED
     repo, out, record = args.repo.resolve(), args.out.resolve(), args.record.resolve()
+    inp = None if args.input is None else args.input.resolve()
     record.mkdir(parents=True, exist_ok=False)
     os.chmod(record, 0o700)
     limits = limits_of(json.loads((repo / FIXED).read_text(encoding="utf-8")), args.step)
-    command = [sys.executable, "-I", str(repo / TOOL), "--step", args.step, "--out", str(out)]
-    if args.input is not None:
-        command += ["--input", str(args.input.resolve())]
-    if not args.no_execute:
-        command.insert(5, "--execute")
+    command = tool_command(repo, args.step, out, inp, not args.no_execute)
+    scopes = [out, record] + ([inp] if inp is not None else [])
     cgroup = effective_cgroup()
     result = {
-        "monitor": "monitor_0045 (study3 common v1)", "monitor_sha256": sha256_bytes(Path(__file__).resolve()),
+        "monitor": "monitor_0045 (study3 common v2)", "monitor_sha256": sha256_bytes(Path(__file__).resolve()),
         "step": args.step, "approval_sha256": sha256_bytes(repo / args.approval),
         "fixed_sha256": sha256_bytes(repo / FIXED),
         "repo_head": subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True,
                                     check=False).stdout.strip(),
-        "command": command, "python": platform.python_version(), "kernel": platform.release(),
-        "cpu_count": os.cpu_count(), "limits": limits, "cgroup": cgroup, "oom_kills_before": oom_kills(cgroup),
+        "command": command, "disk_scope": [str(p) for p in scopes], "python": platform.python_version(),
+        "kernel": platform.release(), "cpu_count": os.cpu_count(), "limits": limits, "cgroup": cgroup,
+        "cgroup_effective_limit": cgroup.get("effective_limit"), "oom_kills_before": oom_kills(cgroup),
     }
     try:
         mem = meminfo()
@@ -367,16 +586,43 @@ def main() -> int:
         pass
     refused = preflight(limits, out, record, cgroup)
     if refused:
-        write_record(record, {**result, "started": False, "refused": refused})
-        return 2
+        write_record(record, {**result, "started": False, "refused": refused,
+                              "monitor_verdict": {"clean": False, "problems": ["not_started"]}})
+        return EXIT_REFUSED
+    try:
+        return _supervise(result, command, repo, out, record, scopes, limits, args.step)
+    except BaseException as exc:          # noqa: BLE001 — monitor 自体の異常：対象のセッションだけを止め、区分を残す
+        sid, born = (result.get("session") or {}).get("sid"), (result.get("session") or {}).get("born")
+        stop = stop_session(sid, born) if sid is not None else None
+        try:
+            write_record(record, {**result, "started": sid is not None, "monitor_error": type(exc).__name__,
+                                  "stop_after_monitor_error": stop,
+                                  "monitor_verdict": {"clean": False, "problems": ["monitor_error"]}})
+        except BaseException:             # noqa: BLE001
+            pass
+        return EXIT_MONITOR_ERROR
+
+
+def _same_cgroup(pid: int) -> bool | None:
+    """子の cgroup が monitor と同じか（読めなければ None）。"""
+    try:
+        return Path(f"/proc/{pid}/cgroup").read_text() == Path("/proc/self/cgroup").read_text()
+    except OSError:
+        return None
+
+
+def _supervise(result: dict, command: list[str], repo: Path, out: Path, record: Path, scopes: list[Path],
+               limits: dict, step: str) -> int:
     started_at, t0 = now(), time.monotonic()
     peak_sum = peak_hwm = peak_count = samples = 0
     worker_first_rss, seen_names, stopped_reason = None, set(), None
-    stop = {"found_or_stopped": 0, "remaining": 0, "unreadable": 0}
-    boundaries, child_cgroup_same = {}, None
+    stop = {"found_or_stopped": 0, "remaining": 0, "unreadable": 0, "identity_unknown": False}
+    boundaries = {}
     with open(record / "tool_stdout.txt", "xb") as stdout, open(record / "tool_stderr.txt", "xb") as stderr:
         proc = subprocess.Popen(command, cwd=repo, stdout=stdout, stderr=stderr, start_new_session=True)
         sid, born = proc.pid, start_time(proc.pid)
+        result["session"] = {"sid": sid, "born": born}
+        child_cgroup_same = _same_cgroup(sid)              # すぐ終わる子でも、起動の直後に一度読む
         while True:
             pid, status, usage = os.wait4(proc.pid, os.WNOHANG)
             if pid == proc.pid:
@@ -384,10 +630,7 @@ def main() -> int:
             procs, unreadable = session_processes(sid, born)
             samples += 1
             if child_cgroup_same is None:
-                try:
-                    child_cgroup_same = Path(f"/proc/{sid}/cgroup").read_text() == Path("/proc/self/cgroup").read_text()
-                except OSError:
-                    child_cgroup_same = None
+                child_cgroup_same = _same_cgroup(sid)
             try:
                 own = self_rss()
             except OSError:
@@ -406,8 +649,10 @@ def main() -> int:
                                      "worker_rss_bytes": max((p["rss"] for p in workers), default=None),
                                      "session_rss_sum_bytes": total}
             elapsed = time.monotonic() - t0
-            disk = tree_bytes(out) if samples % DISK_EVERY_POLLS == 0 else 0
-            if elapsed > limits["deadline_seconds"]:
+            disk = disk_total(scopes) if samples % DISK_EVERY_POLLS == 0 else 0
+            if born is None:
+                stopped_reason = "identity_unknown"
+            elif elapsed > limits["deadline_seconds"]:
                 stopped_reason = "deadline"
             elif unreadable:
                 stopped_reason = "proc_unreadable"
@@ -415,9 +660,9 @@ def main() -> int:
                 stopped_reason = "per_process_rss"
             elif total + own > limits["total_bytes"]:
                 stopped_reason = "total_rss"
-            elif disk is None and out.exists():
+            elif disk is None:
                 stopped_reason = "disk_unreadable"
-            elif disk is not None and disk > limits["disk_bytes"]:
+            elif disk > limits["disk_bytes"]:
                 stopped_reason = "disk"
             if stopped_reason:
                 stop = stop_session(sid, born)
@@ -428,7 +673,7 @@ def main() -> int:
     ended_at = now()
     leftover = stop_session(sid, born)
     pair_problem = None
-    if args.step != "analysis":
+    if step != "analysis":
         if set(boundaries) != set(BOUNDARIES):
             pair_problem = "not_observed"
         elif boundaries[1]["sample"] == boundaries[2]["sample"]:
@@ -444,6 +689,7 @@ def main() -> int:
         "stopped_processes": stop["found_or_stopped"], "remaining_after_stop": stop["remaining"],
         "leftover_after_exit": leftover["found_or_stopped"], "remaining_after_leftover_stop": leftover["remaining"],
         "unreadable_at_stop": stop["unreadable"] + leftover["unreadable"],
+        "identity_unknown": bool(stop["identity_unknown"] or leftover["identity_unknown"]),
         "child_cgroup_same_as_monitor": child_cgroup_same,
         "oom_kills_after": oom_kills(after), "cgroup_after_readable": after["readable"],
         "wall_seconds_to_exit": wall,
@@ -453,18 +699,244 @@ def main() -> int:
         "max_session_rss_sum_bytes": peak_sum, "max_process_hwm_bytes": peak_hwm, "max_session_processes": peak_count,
         "process_names": sorted(seen_names),
         "worker_first_rss_bytes": worker_first_rss,
-        "boundary_pair_valid": pair_problem is None and args.step != "analysis", "boundary_pair_problem": pair_problem,
+        "boundary_pair_valid": pair_problem is None and step != "analysis", "boundary_pair_problem": pair_problem,
         "rss_at_individuals": ({str(b): {"worker_rss_bytes": boundaries[b]["worker_rss_bytes"],
                                          "session_rss_sum_bytes": boundaries[b]["session_rss_sum_bytes"]}
-                                for b in BOUNDARIES} if args.step != "analysis" and pair_problem is None else None),
+                                for b in BOUNDARIES} if step != "analysis" and pair_problem is None else None),
         "tool_stdout_category": stream_category(record / "tool_stdout.txt", "stdout"),
         "tool_stderr_category": stream_category(record / "tool_stderr.txt", "stderr"),
-        "out_dir_bytes": tree_bytes(out), "sealed_dir_bytes": tree_bytes(out / "sealed"),
-        "record_dir_bytes_before_this_file": tree_bytes(record),
+        "out_dir_bytes": scope_bytes(out), "sealed_dir_bytes": scope_bytes(out / "sealed"),
+        "record_dir_bytes": scope_bytes(record), "disk_total_bytes": disk_total(scopes),
         "monitor_self_maxrss_bytes": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024,
     })
+    result["monitor_verdict"] = monitor_verdict(result, limits)
     write_record(record, result)
+    return EXIT_CLEAN if result["monitor_verdict"]["clean"] else EXIT_NOT_CLEAN
+
+
+# ---- 外部の受理（accept） -----------------------------------------------------------------------------------------
+
+def _load_tool(repo: Path):
+    spec = importlib.util.spec_from_file_location("study3_for_0045_accept", repo / TOOL)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _empty(path: Path | None) -> bool | None:
+    try:
+        return None if path is None else os.stat(path).st_size == 0
+    except OSError:
+        return None
+
+
+def _json_file(path: Path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def acceptance(*, repo: Path, step: str, record: Path, out: Path, inp: Path | None, monitor_exit: int | None,
+               monitor_stdout: Path | None, monitor_stderr: Path | None, tool=None, git=None,
+               remnants=None, attempts_dir: Path | None = None) -> tuple[dict, dict[str, bytes]]:
+    """外部の受理の記録（study3.EXTERNAL_KEYS）と、main に置く記録（名前 → バイト）を決めた規則だけで作る。
+
+    tool・git・remnants・attempts_dir は契約テストのためだけ（コマンドの口からは差し替えられない）。
+    """
+    S3 = tool or _load_tool(repo)
+    git = git or S3.Git(repo)
+    digest = S3.PREREG_SHA256
+    G = S3.G
+    attempts = attempts_dir or repo / S3.ATTEMPTS_REL
+    ext_path = record / "external.json"
+    ext = _json_file(ext_path)
+    ext_ok = isinstance(ext, dict) and isinstance(ext.get("started"), bool)
+    session = (ext or {}).get("session") if ext_ok else None
+    if remnants is None:
+        def remnants(sid, born):
+            return len(session_processes(sid, born)[0]) if born is not None else None
+    left = remnants(session["sid"], session["born"]) if isinstance(session, dict) and session.get("sid") else None
+    supervision = {
+        "monitor_exit_clean": monitor_exit == EXIT_CLEAN,
+        "monitor_stdout_empty": _empty(monitor_stdout) is True,
+        "monitor_stderr_empty": _empty(monitor_stderr) is True,
+        "external_record_present": ext_ok,
+        "remnants_external_zero": left == 0,
+        "monitor_verdict_clean": ext_ok and (ext.get("monitor_verdict") or {}).get("clean") is True,
+    }
+    # 手元の記録・正本の札
+    local_names = sorted(p.name for p in attempts.iterdir() if S3.step_record_pattern(step).match(p.name)) \
+        if attempts.is_dir() else []
+    local_raw = {n: (attempts / n).read_bytes() for n in local_names}
+    try:
+        S3.fetch_claims(git)
+        tip = git.remote_refs(S3.CLAIM_REF_PREFIX).get(S3.claim_ref(step, digest))
+        tree = git.out("ls-tree", "--name-only", tip).split() if tip else None
+    except BaseException:                 # noqa: BLE001 — 確かめられない
+        tip, tree = None, None
+    claim_n = S3.claim_name(step, digest)
+    claim_raw = local_raw.get(claim_n)
+    tool_exit = ext.get("exit_code") if ext_ok else None
+    category = (ext or {}).get("tool_stdout_category", "") if ext_ok else ""
+    tool_status = category[len("json_status_"):] if category.startswith("json_status_") else None
+    status_exit = {"completed": 0, "invalid": 3, "failed": 4, "unconfirmed": 5}
+    attempt_n = S3.attempt_name(step, digest, tool_status) if tool_status else None
+    attempt = _json_file(attempts / attempt_n) if attempt_n and attempt_n in local_raw else None
+    seal = attempt.get("sealed_sha256") if isinstance(attempt, dict) else None
+    sealed_matches = None
+    if isinstance(seal, str):
+        try:
+            sealed_matches = G.Sealed(out / "sealed", 0).digest() == seal
+        except BaseException:             # noqa: BLE001
+            sealed_matches = False
+    checks = limits_within = failure = None
+    base_ok = ext_ok and ext.get("stopped_by_monitor") is None and supervision["remnants_external_zero"] \
+        and supervision["monitor_stdout_empty"] and supervision["monitor_stderr_empty"]
+    if not ext_ok or monitor_exit not in (EXIT_CLEAN, EXIT_REFUSED, EXIT_NOT_CLEAN):
+        cls = "monitor_abnormal"
+    elif not ext["started"]:
+        cls = "not_started"
+    elif tool_exit == 2 and tip is None and not local_names:
+        cls = "refused_before_claim"
+    elif tool_status == "completed" and tool_exit == 0:
+        checks, limits_within = _completed_checks(S3, git, repo, step, digest, ext, record, out, inp, attempt,
+                                                  claim_raw, local_names, tip, tree, supervision, sealed_matches)
+        cls = "accepted_completed" if all(v is True for v in checks.values()) else "not_accepted"
+    elif tool_status in ("invalid", "failed") and tool_exit == status_exit[tool_status] and base_ok \
+            and tree == [f"attempt.{tool_status}.json", "claim.json"] and isinstance(attempt, dict) \
+            and isinstance(attempt.get("shared_attempt_commit"), str) and tip == attempt["shared_attempt_commit"]:
+        cls = tool_status
+        if tool_status == "failed":
+            failure = (attempt.get("public") or {}).get("category")
+    else:
+        cls = "unconfirmed"
+    names_main = []
+    for part in RECORDS_FOR_MAIN[cls]:
+        if part == "claim" and claim_raw is not None:
+            names_main.append(claim_n)
+        elif part.startswith("attempt") and attempt_n in local_raw:
+            names_main.append(attempt_n)
+    reportable = {k: ext.get(k) for k in REPORTABLE_EXTERNAL} if ext_ok else None
+    acc = {"prereg_sha256": digest, "step": step, "outcome_class": cls, "accepted": cls == "accepted_completed",
+           "tool_exit_code": tool_exit, "tool_status": tool_status, "failure_category": failure, "checks": checks,
+           "limits_within": limits_within, "supervision": supervision, "external": reportable,
+           "external_json_sha256": sha256_bytes(ext_path) if ext_ok else None, "local_records": local_names,
+           "local_record_sha256": {n: hashlib.sha256(b).hexdigest() for n, b in local_raw.items()},
+           "canonical_claim_tip": tip, "canonical_tip_tree": tree, "sealed_sha256_recomputed_matches": sealed_matches}
+    assert set(acc) == S3.EXTERNAL_KEYS
+    files: dict[str, bytes] = {}
+    for n in names_main:
+        if n == claim_n:
+            files[n] = local_raw[n]
+        elif RECORDS_FOR_MAIN[cls][1] == "attempt_as_written":
+            files[n] = local_raw[n]
+        else:
+            files[n] = G._json_bytes({k: v for k, v in json.loads(local_raw[n]).items() if k != "final_check"})
+    if RECORDS_FOR_MAIN[cls]:
+        files[S3.external_name(step, digest)] = G._json_bytes(acc)
+    return acc, files
+
+
+def _completed_checks(S3, git, repo, step, digest, ext, record, out, inp, attempt, claim_raw, local_names, tip, tree,
+                      supervision, sealed_matches) -> tuple[dict, dict]:
+    """完了のときの C1〜C8 と上限の真偽（ACCEPT_CHECKS・LIMIT_RULES）。確かめられないものは偽。"""
+    G = S3.G
+    fixed = json.loads((repo / FIXED).read_text(encoding="utf-8"))
+    limits = limits_of(fixed, step)
+    fc = (attempt or {}).get("final_check") if isinstance(attempt, dict) else None
+    c: dict[str, bool] = {}
+    c["C1"] = all(v is True for v in supervision.values()) and ext.get("started") is True and \
+        ext.get("exit_code") == 0 and ext.get("stopped_by_monitor") is None and ext.get("leftover_after_exit") == 0 \
+        and ext.get("remaining_after_leftover_stop") == 0
+    c["C2"] = ext.get("tool_stdout_category") == "json_status_completed" and ext.get("tool_stderr_category") == "empty"
+    try:
+        claim = json.loads(claim_raw)
+        head = claim["head"]
+        approval_raw = git.show(head, f"{S3.APPROVALS_REL}/study3_{step}.json")
+        approval = json.loads(approval_raw)
+        want_cmd = tool_command(repo.resolve(), step, out.resolve(), None if inp is None else inp.resolve(), True)
+        c["C3"] = ext.get("repo_head") == head and \
+            ext.get("approval_sha256") == hashlib.sha256(approval_raw).hexdigest() == claim["approval_sha256"] and \
+            ext.get("monitor_sha256") == approval["monitor_sha256"] and \
+            isinstance(ext.get("command"), list) and ext["command"][1:] == want_cmd[1:] and \
+            Path(ext["command"][0]).name.startswith("python")
+    except (TypeError, ValueError, KeyError, AttributeError, G.AttemptRefused):
+        claim, approval, head, c["C3"] = None, None, None, False
+    try:
+        lines = (record / "tool_stdout.txt").read_text(encoding="utf-8").splitlines()
+        printed = json.loads(lines[0]) if len(lines) == 1 else None
+        public_file = json.loads((out / "public_report.json").read_text(encoding="utf-8"))
+        c["C4"] = printed is not None and printed == public_file == attempt["public"] and \
+            S3._public_ok(step, public_file, digest, S3.limits_for(step, fixed))
+    except (OSError, TypeError, ValueError, KeyError):
+        c["C4"] = False
+    try:
+        names = sorted([S3.claim_name(step, digest), S3.attempt_name(step, digest, "completed")])
+        local_claim = {k: v for k, v in claim.items() if k != "shared_claim_commit"}
+        canon = {k: v for k, v in attempt.items() if k not in S3.LOCAL_ONLY_KEYS}
+        claim_commit = claim["shared_claim_commit"]
+        parents = S3._parents(git, tip)
+        c["C5"] = local_names == names and set(attempt) == S3.ATTEMPT_RECORD_KEYS and attempt["step"] == step \
+            and attempt["status"] == "completed" and attempt["prereg_sha256"] == digest \
+            and attempt["prereg_id"] == S3.PREREG_ID and set(fc) == S3.FINAL_CHECK_KEYS \
+            and fc["measured_at"] == "after_push" and claim["step"] == step and claim["status"] == "started" \
+            and tip == attempt["shared_attempt_commit"] and tree == ["attempt.completed.json", "claim.json"] \
+            and S3._blob_json(git, tip, "attempt.completed.json") == canon \
+            and S3._blob_json(git, tip, "claim.json") == local_claim \
+            and parents == [claim_commit] and S3._parents(git, claim_commit) == [head] \
+            and git.out("ls-tree", "--name-only", claim_commit).split() == ["claim.json"] \
+            and all(claim[k] == approval[k] for k in ("go", "measurement_commit", "environment", "checked_files",
+                                                       "tool_files", "prereg_sha256", "prereg_id"))
+    except (TypeError, ValueError, KeyError, AttributeError, G.AttemptRefused):
+        c["C5"] = False
+    c["C6"] = sealed_matches is True and isinstance(fc, dict) and ext.get("sealed_dir_bytes") == fc.get("sealed_bytes")
+    nums = [ext.get(k) for k in ("wall_seconds_to_exit", "ru_maxrss_bytes_tree", "max_session_rss_sum_bytes",
+                                 "max_process_hwm_bytes", "monitor_self_maxrss_bytes", "out_dir_bytes",
+                                 "sealed_dir_bytes", "disk_total_bytes")]
+    try:
+        fcn = [fc[k] for k in ("peak_rss_bytes", "peak_rss_bytes_total", "wall_seconds", "sealed_bytes")]
+        c["C7"] = all(_num(x) and x > 0 for x in nums + fcn) and fc["peak_rss_bytes"] <= fc["peak_rss_bytes_total"] \
+            and ext["wall_seconds_to_exit"] >= fc["wall_seconds"] - 0.0005
+    except (TypeError, KeyError):
+        c["C7"] = False
+    within = monitor_limits_within(ext, limits, fc if isinstance(fc, dict) else {})
+    c["C8"] = all(v is True for v in within.values())
+    return c, within
+
+
+def accept(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="0045 ③ の外部の受理（決めた規則だけで分類する）")
+    parser.add_argument("--repo", type=Path, required=True, help="走らせた clone（手元の attempts を含む）")
+    parser.add_argument("--step", choices=STEPS, required=True)
+    parser.add_argument("--record", type=Path, required=True, help="monitor の計測の記録の場所")
+    parser.add_argument("--out", type=Path, required=True, help="study3.py の --out")
+    parser.add_argument("--input", type=Path, help="解析の段だけ：study3.py の --input")
+    parser.add_argument("--monitor-exit", type=int, required=True, help="monitor の終了の値")
+    parser.add_argument("--monitor-stdout", type=Path, required=True, help="monitor の stdout を受けたファイル（大きさだけ）")
+    parser.add_argument("--monitor-stderr", type=Path, required=True, help="monitor の stderr を受けたファイル（大きさだけ）")
+    parser.add_argument("--dest", type=Path, required=True, help="受理の記録を書く場所（まだない場所）")
+    args = parser.parse_args(argv)
+    dest = args.dest.resolve()
+    dest.mkdir(parents=True, exist_ok=False)
+    os.chmod(dest, 0o700)
+    acc, files = acceptance(repo=args.repo.resolve(), step=args.step, record=args.record.resolve(),
+                            out=args.out.resolve(), inp=None if args.input is None else args.input.resolve(),
+                            monitor_exit=args.monitor_exit, monitor_stdout=args.monitor_stdout,
+                            monitor_stderr=args.monitor_stderr)
+    tool = _load_tool(args.repo.resolve())
+    tool.G.write_exclusive(dest / "acceptance.json", acc)
+    for name, data in files.items():
+        tool.G.write_exclusive(dest / "records_for_main" / name, data)
+    print(json.dumps({"outcome_class": acc["outcome_class"], "accepted": acc["accepted"]}, ensure_ascii=False))
     return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["accept"]:
+        return accept(argv[1:])
+    return run(argv)
 
 
 if __name__ == "__main__":

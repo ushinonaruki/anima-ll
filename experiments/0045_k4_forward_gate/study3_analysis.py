@@ -10,6 +10,7 @@ import importlib.util
 import json
 import math
 import statistics
+import struct
 import sys
 from collections import Counter
 from collections.abc import Mapping
@@ -154,21 +155,47 @@ def quantities(s: Mapping[str, Fraction | None]) -> dict:
 
 
 def classify(total, parts: Mapping, k: int | None, identity: bool) -> str:
-    """区分（固定の設計の inherit の順）：NA → 構造的な 0（k* なし）→ 構造上の恒等 → ほかの 0（両方 0・打ち消し）→ ＋・−。
-    構造的な区分は、T が 0 のときだけ付く（0 でなければ前提の不一致で、操作の確認 OP13 が全体を無効にする）。"""
+    """T の区分（固定の設計の inherit の順）：NA → 構造的な 0（k* なし）→ 構造上の恒等（12 本がビット単位で一致）→ ほかの 0
+    （両方 0・打ち消し）→ ＋・−。構造的な区分は、T が 0 のときだけ付く（0 でなければ前提の不一致で、OP13 が全体を無効にする）。"""
     if total is None:
         return "undefined"
     if total == 0 and k is None:
         return "structural_zero"
     if total == 0 and identity:
         return "structural_identity"
+    return classify_s(total, parts)
+
+
+def classify_s(total, parts: Mapping) -> str:
+    """S の区分：NA → 0（両方 0・打ち消し）→ ＋・−。S には構造の札を付けない（X1・X2 は人工の端なので、自然な重みの恒等や
+    k* なしは、S が 0 であることを導かない）。"""
+    if total is None:
+        return "undefined"
     if total == 0:
         return "both_zero" if all(parts[c] == 0 for c in RULES) else "cancellation"
     return "plus" if total > 0 else "minus"
 
 
+def bitwise_equal(a: Mapping[str, float], b: Mapping[str, float]) -> bool:
+    """二つの重みの組が、同じ辺の組で、各値の binary64 のビット列（struct の '<d'）がすべて同じ（数の等しさではない。
+    0.0 と −0.0 は違う。NaN は数でないので一致としない）。"""
+    if set(a) != set(b):
+        return False
+    for k in a:
+        x, y = a[k], b[k]
+        if not (isinstance(x, float) and isinstance(y, float)) or math.isnan(x) or math.isnan(y):
+            return False
+        if struct.pack("<d", x) != struct.pack("<d", y):
+            return False
+    return True
+
+
 def role_names(roles_k4: Mapping) -> dict[str, str]:
     return {roles_k4["cue"]: "C", roles_k4["source1"]: "S1", roles_k4["source2"]: "S2", roles_k4.get("result") or "s4": "R"}
+
+
+def cid_of(a: str, b: str) -> str:
+    return f"{a}.main->{b}"
 
 
 def _ends(connection_id: str) -> tuple[str, str]:
@@ -196,13 +223,16 @@ def delta_r(w_a1: Mapping[str, Fraction], w_a2: Mapping[str, Fraction]) -> dict:
     return {"r1": r1, "r2": r2, "delta": r1 - r2}
 
 
-def delta_zero_kind(d: Mapping, k: int | None) -> str | None:
-    """δ_C の 0 の内訳：構造的な 0（k* なし）、ビット単位の一致（k* あり、q_1 ＝ q_2 ＝ 0）、成分の打ち消し（q_1 ＝ q_2 ≠ 0）。"""
+def delta_zero_kind(d: Mapping, k: int | None, c_edges_bitwise: bool) -> str | None:
+    """δ_C の 0 の内訳：構造的な 0（k* なし）、ビット単位の一致（k* あり、C → 源の 2 本が A1 と A2 でビット単位で同じ）、
+    数としての一致（q_1 ＝ q_2 ＝ 0 だがビット列が違う。0.0 と −0.0 など）、成分の打ち消し（q_1 ＝ q_2 ≠ 0）。"""
     if d["delta"] != 0:
         return None
     if k is None:
         return "structural_zero"
-    return "bitwise_equal" if d["q1"] == 0 and d["q2"] == 0 else "cancellation"
+    if c_edges_bitwise:
+        return "bitwise_equal"
+    return "numerically_equal" if d["q1"] == 0 and d["q2"] == 0 else "cancellation"
 
 
 def _fired(activity: list, unit: str, hi: int | None = None) -> int:
@@ -242,7 +272,7 @@ def individual(run: Mapping) -> dict:
     q = quantities(s)
     ks = {g: k_star(bodies[f"B_{g}_A1"]["layer_a"], e) for g in GROUPS}
     w = run["boundary"]["W"]
-    w_equal = {g: w[f"B_{g}_A1"] == w[f"B_{g}_A2"] for g in GROUPS}
+    w_equal = {g: bitwise_equal(w[f"B_{g}_A1"], w[f"B_{g}_A2"]) for g in GROUPS}
     wr = {n: weights_by_role(w[n], k4 if n.startswith("B_K4") else k3) for n in BODIES}
 
     out: dict = {"k_star": ks, "W_equal": w_equal, "counts_U": cnt, "s": s, "T": q["T"], "S": q["S"], "I": q["I"],
@@ -252,7 +282,7 @@ def individual(run: Mapping) -> dict:
         ident = ks[g] is not None and w_equal[g]
         t, x = q["T"][world], q["S"][world]
         out["class_T"][world] = classify(t["sum"], t, ks[g], ident)
-        out["class_S"][world] = classify(x["sum"], x, ks[g], ident)
+        out["class_S"][world] = classify_s(x["sum"], x)
         out["undefined_T"][world] = [f"G_{g}_{c}_{a}" for c in RULES for a in ("Wc", "Wd") if s[f"G_{g}_{c}_{a}"] is None]
         out["undefined_S"][world] = [f"G_{g}_{c}_{a}" for c in RULES for a in ("X1", "X2") if s[f"G_{g}_{c}_{a}"] is None]
     i = q["I"]["sum"]
@@ -263,8 +293,12 @@ def individual(run: Mapping) -> dict:
     dc = {"W_C": delta_c(wr["B_K4WC_A1"], wr["B_K4WC_A2"]), "W_R": delta_c(wr["B_K4WR_A1"], wr["B_K4WR_A2"]),
           "K3": delta_c(wr["B_K3WC_A1"], wr["B_K3WC_A2"])}
     out["delta_C"] = dc
-    out["delta_C_zero"] = {"W_C": delta_zero_kind(dc["W_C"], ks["K4WC"]), "W_R": delta_zero_kind(dc["W_R"], ks["K4WR"]),
-                           "K3": delta_zero_kind(dc["K3"], ks["K3WC"])}
+    def c_bitwise(g: str) -> bool:
+        r = k4 if g.startswith("K4") else k3
+        edges = [cid_of(r["cue"], r[src]) for src in ("source1", "source2")]
+        return bitwise_equal({e: w[f"B_{g}_A1"][e] for e in edges}, {e: w[f"B_{g}_A2"][e] for e in edges})
+    out["delta_C_zero"] = {key: delta_zero_kind(dc[key], ks[g], c_bitwise(g))
+                           for key, g in (("W_C", "K4WC"), ("W_R", "K4WR"), ("K3", "K3WC"))}
     big = dc["W_R"]["delta"] - dc["W_C"]["delta"]
     out["Delta"] = big
     out["Delta_zero"] = None if big != 0 else ("both_zero" if dc["W_C"]["delta"] == 0 else "equal_nonzero")
@@ -402,16 +436,18 @@ def judge(classes: list[str], table: Mapping[int, int]) -> dict:
     return base | {"outcome": outcome, "k": k, "tail_probability_at_k": float(binom_upper_tail(m, k))}
 
 
-def e_t(rows: list[dict], world: str) -> dict:
-    """E_T（0042 §4.4 の形。判定ではない。閾値を置かない）。"""
+def e_t(rows: list[dict], world: str, n_all: int) -> dict:
+    """E_T（0042 §4.4 の形。判定ではない。閾値を置かない）。p_nz・p_any は、定まる個体の分母と、全個体（n_all）の分母の両方を、
+    分母の名を付けて出す（固定の設計の decision_inputs）。"""
     defined = [r for r in rows if r["class_T"][world] != "undefined"]
     plus = sum(1 for r in defined if r["class_T"][world] == "plus")
     minus = sum(1 for r in defined if r["class_T"][world] == "minus")
     m = plus + minus
     anyc = sum(1 for r in defined if any(r["T"][world][c] != 0 for c in RULES))
     abs_t = [abs(r["T"][world]["sum"]) for r in defined]
-    return {"m_def": len(defined), "m_nonzero": m, "p_nz": part(m, len(defined), "defined"),
-            "p_any": part(anyc, len(defined), "defined"), "p_plus": part(plus, len(defined), "defined"),
+    return {"m_def": len(defined), "m_nonzero": m, "n_all": n_all, "p_nz": part(m, len(defined), "defined"),
+            "p_nz_of_all": part(m, n_all, "all_individuals"), "p_any": part(anyc, len(defined), "defined"),
+            "p_any_of_all": part(anyc, n_all, "all_individuals"), "p_plus": part(plus, len(defined), "defined"),
             "p_minus": part(minus, len(defined), "defined"), "p_dir": part(plus, m, "nonzero"),
             "cancellations": sum(1 for r in defined if r["class_T"][world] == "cancellation"),
             "abs_T": {"defined": five_numbers(abs_t), "nonzero": five_numbers([x for x in abs_t if x != 0])}}
@@ -420,6 +456,7 @@ def e_t(rows: list[dict], world: str) -> dict:
 def _undefined_breakdown(rows: list[dict], world: str, key: str = "undefined_T") -> dict:
     und = [r[key][world] for r in rows if r[key][world]]
     return {"count": len(und),
+            "by_system": dict(sorted(Counter(name for u in und for name in u).items())),
             "by_number_of_undefined_systems": {str(k): sum(1 for u in und if len(u) == k) for k in range(1, 5)},
             "by_background": {c: sum(1 for u in und if any(f"_{c}_" in n for n in u)) for c in RULES}}
 
@@ -444,13 +481,14 @@ def aggregate(individuals: Mapping[int, dict], prereg: Mapping) -> dict:
         g = WORLD_GROUP[w]
         d[f"T_{w}"] = quantity_table([r["T"][w]["sum"] for r in rows], n, [r["class_T"][w] for r in rows]) | {
             "undefined_breakdown": _undefined_breakdown(rows, w)}
-        d[f"E_T_{w}"] = e_t(rows, w)
+        d[f"E_T_{w}"] = e_t(rows, w, n)
         d[f"s_counts_{w}"] = {name: {"A1": [r["counts_U"][name]["A1"] for r in rows],
                                      "n_U": [r["counts_U"][name]["decided"] for r in rows]}
                               for name in CLONES if name.startswith(f"G_{g}_")}
         d[f"T_by_background_{w}"] = {c: quantity_table([r["T"][w][c] for r in rows], n) for c in RULES} | {
             "signs_A1_A2": cross([(r["T"][w]["A1"], r["T"][w]["A2"]) for r in rows])}
-        d[f"E_T_with_k_star_{w}"] = e_t([r for r in rows if r["k_star"][g] is not None], w)
+        with_k = [r for r in rows if r["k_star"][g] is not None]
+        d[f"E_T_with_k_star_{w}"] = e_t(with_k, w, len(with_k))
         nz = [r for r in rows if r["class_T"][w] in ("plus", "minus")]
         d[f"one_window_differences_{w}"] = {
             "T_nonzero": len(nz),
@@ -460,7 +498,15 @@ def aggregate(individuals: Mapping[int, dict], prereg: Mapping) -> dict:
             "undefined_breakdown": _undefined_breakdown(rows, w, "undefined_S"),
             "by_background": {c: quantity_table([r["S"][w][c] for r in rows], n) for c in RULES},
             "signs_S_T": cross([(r["S"][w]["sum"], r["T"][w]["sum"]) for r in rows]),
-            "note": "X1・X2 は C ↔ 源の 2 組だけを端に置く。全 12 本の介入の感度も R の経路の感度も保証しない（陽性も保証しない）"}
+            "T_nonzero_with_S_zero_or_undefined": {k: sum(1 for r in rows if r["class_T"][w] in ("plus", "minus")
+                                                          and r["class_S"][w] == k)
+                                                   for k in ("undefined", "both_zero", "cancellation")},
+            "S_classes_by_T_class": {t: {k: sum(1 for r in rows if r["class_T"][w] == t and r["class_S"][w] == k)
+                                         for k in ("undefined", "both_zero", "cancellation", "plus", "minus")}
+                                     for t in CLASSES},
+            "note": "X1・X2 は C ↔ 源の 2 組だけを端に置く。全 12 本の介入の感度も R の経路の感度も保証しない（陽性も保証しない）。"
+                    "S には構造の札を付けない。T の構造の札（k* なし・12 本の恒等）は自然な重みについてで、人工の X1・X2 の差 S が 0 で"
+                    "あることを導かない（S_classes_by_T_class は並べた記述で、原因の説明ではない）"}
         d[f"delta_C_{w}"] = quantity_table([r["delta_C"][w]["delta"] for r in rows], n) | {
             "zero_breakdown": dict(Counter(r["delta_C_zero"][w] for r in rows if r["delta_C_zero"][w])),
             "per_individual": {str(s): {k: frac(individuals[s]["delta_C"][w][k]) for k in ("q1", "q2", "delta")}
@@ -512,11 +558,13 @@ def aggregate(individuals: Mapping[int, dict], prereg: Mapping) -> dict:
     withdrawn = {k: any(r["silence"]["violations"][k] for r in rows) for k in ("W_C", "W_R", "K3")}
     d["zero_table"] = {str(s): {
         "class_T": individuals[s]["class_T"], "undefined_T": individuals[s]["undefined_T"],
-        "class_S": individuals[s]["class_S"], "k_star": individuals[s]["k_star"],
+        "class_S": individuals[s]["class_S"], "undefined_S": individuals[s]["undefined_S"],
+        "k_star": individuals[s]["k_star"],
         "silent_source": {k: (None if withdrawn[k] else
                               sorted(src for src, v in individuals[s]["silence"]["labels"][k].items() if v))
                           for k in ("W_C", "W_R", "K3")}}
         for s in seeds if any(individuals[s]["class_T"][w] not in ("plus", "minus") for w in WORLDS)
+        or any(individuals[s]["class_S"][w] not in ("plus", "minus") for w in WORLDS)
         or any(any(individuals[s]["silence"]["labels"][k].values()) for k in ("W_C", "W_R", "K3"))}
     d["silence"] = {"E": {k: frac(v) for k, v in silence_bounds().items()},
                     "violations": {k: sum(len(r["silence"]["violations"][k]) for r in rows) for k in withdrawn},

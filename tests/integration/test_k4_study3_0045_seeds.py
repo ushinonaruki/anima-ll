@@ -73,7 +73,8 @@ def _meta(seed: int) -> dict:
 
 
 def expected(plan) -> "C.Expected":
-    return C.make_expected(plan, "contract", ALL_SEEDS, [], S3.PREREG_SHA256, CHECKED, full=True)
+    return C.make_expected(plan, "contract", ALL_SEEDS, [], S3.PREREG_SHA256, CHECKED, S3.tool_file_hashes(ROOT),
+                           "contract")
 
 
 def _inner(system, unit_id):
@@ -124,7 +125,12 @@ def measured(seed: int, plan=TEST_PLAN, corner: str | None = None) -> dict:
 
 
 def failures(data: dict, seed: int, plan=TEST_PLAN, exp=None) -> list[str]:
-    return sorted(k for k, v in C.check_individual(data, seed, exp or expected(plan)).items() if v)
+    """解析の段と同じ順：技術の確認（check_individual）がすべて通ったときだけ、OP13 の算術の照合（arithmetic_problems）。"""
+    exp = exp or expected(plan)
+    found = sorted(k for k, v in C.check_individual(data, seed, exp).items() if v)
+    if not found and C.arithmetic_problems(data["run"], exp):
+        found = ["OP13"]
+    return found
 
 
 def rec(run: dict, name: str) -> dict:

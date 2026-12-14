@@ -3,15 +3,23 @@
 - 固定の設計・事前登録の値：区間・29 系・移植の先・X1・X2・閾値の表・札の E と規則
 - 量と判定の算術（手で作った s と、手で作った最小の記録）：T・S・I の定義と書き下しの一致、区分の順、SE-T11 の代数、J_T の境、
   E_T、Clopper–Pearson と五数（0042 と同じ計算）、結果の形（reporting_order）
-- 操作の確認の部品：役の期待、層 A の整合、組の和、最初の分かれ、S0〜S5 の順、形の崩れた記録の fail-closed、盲検（測定の段で
-  現象の量を計算しない）
-- 段の監督（一時の bare の git を origin にする。測定と確認は偽物）：段の順、公開の出力、無効、札の前の拒否、一度だけ、失敗、
-  資源の上限、解析は全確認の後にだけ量を計算する
-- 共通の monitor：実効の cgroup（v1・v2・祖先）、読めないときの停止、止めた数と残った数、このセッションだけを止める
-- 合成の seed の口：既定の名前（集めるだけ）、完全性の判定、範囲の既知の道
+- 操作の確認の部品：役の期待、層 A の整合、組の和、最初の分かれ、S0〜S5 の順、形の崩れた記録の fail-closed、盲検（技術の確認は
+  現象の量を計算しない）、OP13 の算術の照合（T・S・I と δ_C・Δ・δ_R の独立の書き下し、構造の前提）
+- 記述：S に構造の札を付けない、ビット単位の一致、全個体の分母、T ≠ 0 で S が 0・NA の内訳、S の NA の系の名
+- 解析の順（実物の analysis_worker を fork せずに）：全個体の技術の確認 → 算術 → 量。後ろの無効・同じ個体の前の不成立・二巡目の
+  改変で、算術・量に進まない
+- 段の監督（一時の bare の git を origin にする。測定と確認は偽物）：段の順、公開の出力（解析は結果の SHA-256 だけ）、無効、札の
+  前の拒否（OP1 の三つの組・関門の valid_pass・前の段の外部の受理）、一度だけ、失敗、資源の上限、手元の書き込みの失敗は未確定、
+  結果の本体の別の公開
+- 共通の monitor：実効の cgroup（v1・v2・祖先・隠れた祖先・途中の階の欠け）、読めないときの停止（VmRSS の欠け・ディスクの範囲）、
+  止めた数と残った数、このセッションだけを止める（born が分からなければ止めない・pidfd で確かめて送る）、monitor の判定と終了の値、
+  外部の受理の分類（決めた規則）と main に置く記録
+- 契約テストの口：既定の名前（集めるだけ）、完全性の判定、--suite の記録、一つの GO につき一度だけの札と結果、未確定、範囲の既知の道
+- seed の範囲の手元の照合：許した根、祖先の symlink・ハードリンク・除外の実体を読まない
 """
 
 import copy
+import hashlib
 import importlib.util
 import json
 import os
@@ -352,8 +360,8 @@ def test_first_divergence_and_pair_deviation() -> None:
     assert C.pair_deviation(w, 0.01) == abs(Fraction(0.003) + Fraction(0.0071) - Fraction(0.01))
 
 
-def _exp(full: bool = False) -> "C.Expected":
-    return C.Expected(PLAN, "smoke", (1, 2), ((10, 20),), "f" * 64, {"x": "y"}, full)
+def _exp() -> "C.Expected":
+    return C.Expected(PLAN, "smoke", (1, 2), ((10, 20),), "f" * 64, {"x": "y"}, {"t": "h"}, "c" * 40)
 
 
 @pytest.mark.parametrize("data", [None, {}, {"meta": {}, "run": {}}, {"meta": {"seed": 1}}, [1, 2]])
@@ -385,21 +393,114 @@ def _blank_run() -> dict:
     return run
 
 
-def test_the_measurement_steps_compute_no_phenomenon_quantity(monkeypatch) -> None:
-    """盲検：測定の段（full が偽）の OP13 は数え直しの整合だけで、量の計算（s・T・δ）を呼ばない。解析の段（full が真）は呼ぶ。"""
+def test_the_technical_checks_compute_no_phenomenon_quantity(monkeypatch) -> None:
+    """盲検：技術の確認の OP13（測定の段と解析の一巡目）は数え直しの整合だけで、量の関数（s・T・δ）を呼ばない。量に触れるのは
+    解析の二巡目の arithmetic_problems だけ。"""
     called = []
 
     def trap(*a, **k):
         called.append(1)
         raise RuntimeError("quantity computed")
-    for name in ("quantities", "individual", "share", "delta_c"):
+    for name in ("quantities", "individual", "share", "delta_c", "delta_r", "counts"):
         monkeypatch.setattr(AN, name, trap)
     out = []
-    C._op13(_blank_run(), _exp(full=False), out)
+    C._op13(_blank_run(), _exp(), out)
     assert out == [] and called == []
     with pytest.raises(RuntimeError):
-        C._op13(_blank_run(), _exp(full=True), [])
+        C.arithmetic_problems(_blank_run(), _exp())
     assert called
+
+
+# ---- OP13 の算術の照合（手で作った記録。脳を作らない） ---------------------------------------------------------------
+
+def _arith_run(**kw) -> dict:
+    """fake_run に、P_E の Σ の接続（境界の W と同じ値）を足した記録（arithmetic_problems が読む欄）。"""
+    run = fake_run({"G_K4WC_A1_Wc": (3, 1), "G_K4WR_A2_Wd": (2, 2), "G_K4WC_A2_X1": (4, 0)}, **kw)
+    for n in M.BODIES:
+        run["bodies"][n]["sigma_end"] = {"connections": {k: {"weight": v} for k, v in run["boundary"]["W"][n].items()}}
+    return run
+
+
+def _aexp() -> "C.Expected":
+    return C.Expected(PLAN, "main", (1,), (), "f" * 64, {}, {}, "c" * 40)
+
+
+def test_the_arithmetic_check_recomputes_t_s_i_and_the_weight_quantities_independently() -> None:
+    run = _arith_run()
+    assert C.arithmetic_problems(run, _aexp()) == []
+    wo = C.written_out_weights(run)
+    ind = AN.individual(run)
+    assert wo["Delta"] == ind["Delta"] and wo["delta_R"]["W_R"] == ind["delta_R"]["W_R"]
+    r = run["roles"]["K4"]
+    edge = M.cid(r["cue"], r["source1"])
+    broken = copy.deepcopy(run)                                  # 境界の W だけが Σ と違う：δ_C・Δ が合わない
+    broken["boundary"]["W"]["B_K4WR_A1"][edge] += 0.001
+    found = C.arithmetic_problems(broken, _aexp())
+    assert any("δ_C" in x for x in found) and any("Δ" in x for x in found)
+    broken = copy.deepcopy(run)                                  # R → 源の重みだけが違う：δ_R が合わない
+    broken["bodies"]["B_K4WC_A2"]["sigma_end"]["connections"][M.cid("s4", r["source2"])]["weight"] += 0.001
+    assert any("δ_R" in x for x in C.arithmetic_problems(broken, _aexp()))
+
+
+def test_the_arithmetic_check_holds_the_structural_premises(monkeypatch) -> None:
+    run = _arith_run(k_star=None)                                # k* なしなのに T が 0 でない記録
+    assert any("構造的な 0" in x for x in C.arithmetic_problems(run, _aexp()))
+    run = _arith_run()
+    real = AN.individual
+
+    def labelled(r):                                            # S に構造の札を付ける解析は止める
+        out = real(r)
+        out["class_S"]["W_C"] = "structural_identity"
+        return out
+    monkeypatch.setattr(AN, "individual", labelled)
+    assert any("S に構造の札" in x for x in C.arithmetic_problems(run, _aexp()))
+
+
+# ---- 記述（E）：S に構造の札を付けない・ビット単位の一致・全個体の分母 --------------------------------------------------
+
+def test_s_never_carries_a_structural_label_and_weights_compare_bitwise() -> None:
+    f = Fraction
+    assert AN.classify_s(None, {"A1": None, "A2": f(1)}) == "undefined"
+    assert AN.classify_s(f(0), {"A1": f(0), "A2": f(0)}) == "both_zero"
+    assert AN.classify_s(f(0), {"A1": f(1, 3), "A2": f(-1, 3)}) == "cancellation"
+    assert AN.classify_s(f(1, 5), {"A1": f(1, 5), "A2": f(0)}) == "plus"
+    assert AN.bitwise_equal({"a": 0.005}, {"a": 0.005}) and not AN.bitwise_equal({"a": 0.0}, {"a": -0.0})
+    assert not AN.bitwise_equal({"a": float("nan")}, {"a": float("nan")})
+    assert not AN.bitwise_equal({"a": 1.0}, {"b": 1.0})
+    for kw in ({"k_star": None, "equal_w": True}, {"equal_w": True}):
+        ind = AN.individual(fake_run({}, **kw))
+        assert set(ind["class_T"].values()) <= {"structural_zero", "structural_identity"}
+        assert set(ind["class_S"].values()) == {"both_zero"}           # T の構造の札は S に移らない
+    run = fake_run({}, equal_w=True)
+    r = run["roles"]["K4"]
+    edge = M.cid(r["cue"], r["source1"])
+    run["boundary"]["W"]["B_K4WC_A1"][edge], run["boundary"]["W"]["B_K4WC_A2"][edge] = 0.0, -0.0
+    ind = AN.individual(run)
+    assert ind["W_equal"]["K4WC"] is False and ind["class_T"]["W_C"] == "both_zero"   # 数で等しくても恒等にしない
+    assert ind["delta_C_zero"]["W_C"] == "numerically_equal"
+
+
+def test_the_descriptions_use_all_individuals_and_name_undefined_s_systems() -> None:
+    rng = random.Random(5)
+    individuals = {}
+    for seed in range(1, 21):
+        counts = {n: (rng.randint(0, 4), rng.randint(0, 4)) for n in M.CLONES}
+        individuals[seed] = AN.individual(fake_run(counts, k_star=rng.choice([None, 3])))
+    d = AN.aggregate(individuals, PREREG)["descriptions"]
+    for w in AN.WORLDS:
+        e = d[f"E_T_{w}"]
+        assert e["n_all"] == 20
+        assert e["p_nz_of_all"]["denominator"] == 20 and e["p_nz_of_all"]["denominator_name"] == "all_individuals"
+        assert e["p_any_of_all"]["denominator"] == 20 and e["p_nz"]["denominator_name"] == "defined"
+        assert e["p_nz_of_all"]["count"] == e["m_nonzero"]
+        s = d[f"S_{w}"]
+        want = {k: sum(1 for i in individuals.values() if i["class_T"][w] in ("plus", "minus") and i["class_S"][w] == k)
+                for k in ("undefined", "both_zero", "cancellation")}
+        assert s["T_nonzero_with_S_zero_or_undefined"] == want
+        names = [n for i in individuals.values() for n in i["undefined_S"][w]]
+        assert s["undefined_breakdown"]["by_system"] == {n: names.count(n) for n in sorted(set(names))}
+        assert all(n.endswith(("_X1", "_X2")) for n in names)
+        assert sum(sum(v.values()) for v in s["S_classes_by_T_class"].values()) == 20
 
 
 # ---- 段の監督（偽の測定と確認。一時の bare の git） -------------------------------------------------------------------
@@ -414,7 +515,10 @@ def _git(repo: Path, *args, check=True):
 
 
 GO = "https://github.com/ushinonaruki/anima-ll/pull/999#pullrequestreview-123"
+SEED_GO = "https://github.com/ushinonaruki/anima-ll/pull/999#pullrequestreview-456"
+ACCEPT = "https://github.com/ushinonaruki/anima-ll/pull/999#pullrequestreview-789"
 LABELS = {"main": [1, 2], "smoke": [3, 4], "capacity": [5, 6], "analysis": [1, 2]}
+SUITE_NAMES = ["tests.integration.test_x::test_a", "tests.integration.test_x::test_b"]
 
 
 def make_test_fixed(**wall) -> dict:
@@ -427,12 +531,33 @@ def make_test_fixed(**wall) -> dict:
     return f
 
 
+def _contract_claim(repo: dict, go: str = SEED_GO) -> dict:
+    """③ の合成の seed の契約の札と結果を、run_study3_contract.py と同じ形で正本に置く（走らせない。手で作った結果）。"""
+    git, head = S3.Git(repo["work"]), repo["measurement"]
+    claim = (json.dumps({"go": go, "commit": head, "identity_before_sha256": "0" * 64, "claimed_at": "t"},
+                        ensure_ascii=False, indent=1) + "\n").encode("utf-8")
+    c1 = git.commit_files({"claim.json": claim}, head, "claim")
+    assert git.push_create(c1, RC.contract_ref(go)) == "created"
+    names = sorted(RC.EXPECTED_NAMES)
+    verdict = {"complete": True, "all_passed": True, "pytest_exit": 0, "problems": [],
+               "tests": [[n, "passed"] for n in names], "counts": {o: (53 if o == "passed" else 0) for o in RC.OUTCOMES},
+               "names_outside_the_default": 0}
+    result = RC.result_record(head, go, verdict, True)
+    c2 = git.commit_files({"claim.json": claim, "result.json": G._json_bytes(result)}, c1, "result")
+    assert git.push_update(c2, RC.contract_ref(go), c1)
+    return {"go": go, "acceptance": ACCEPT, "run_commit": head, "claim_digest": S3.contract_claim_digest(go),
+            "result_commit": c2}
+
+
 @pytest.fixture
 def repo(tmp_path):
     origin, work = tmp_path / "origin.git", tmp_path / "work"
     _git(tmp_path, "init", "--quiet", "--bare", "-b", "main", str(origin))
     _git(tmp_path, "init", "--quiet", "-b", "main", str(work))
-    files = [r for r, _d in S3.CHECKED_FILES.values()] + list(S3.TOOL_FILES) + list(S3.CONTRACT_TEST_FILES)
+    decl = G.CHECKED_FILES["declaration"][1]
+    gate_records = [f"{S3.ATTEMPTS_REL}/{n}" for n in (G.claim_name("gate", decl), G.attempt_name("gate", decl, "completed"),
+                                                       f"gate-external-{decl}.json")]     # main の関門の公開の記録
+    files = [r for r, _d in S3.CHECKED_FILES.values()] + list(S3.TOOL_FILES) + list(S3.CONTRACT_TEST_FILES) + gate_records
     for rel in files:
         (work / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / rel, work / rel)
@@ -442,7 +567,23 @@ def repo(tmp_path):
     _git(work, "remote", "add", "origin", str(origin))
     _git(work, "push", "--quiet", "origin", "main")
     _git(work, "branch", "--quiet", "--set-upstream-to=origin/main")
-    return {"origin": origin, "work": work, "tmp": tmp_path, "measurement": _git(work, "rev-parse", "HEAD")}
+    r = {"origin": origin, "work": work, "tmp": tmp_path, "measurement": _git(work, "rev-parse", "HEAD"),
+         "local": tmp_path / "local_attempts", "accepted": {}}
+    r["contract"] = _contract_claim(r)
+    return r
+
+
+def _contract_tests(repo) -> dict:
+    work, commit = repo["work"], repo["measurement"]
+    suite = {"commit": commit, "command": RC.command_form(list(S3.CONTRACT_SUITE), seeds=False),
+             "test_files": list(S3.CONTRACT_SUITE),
+             "files_sha256": {f: G.sha256_file(work / f) for f in S3.CONTRACT_SUITE},
+             "names_sha256": S3.names_digest(SUITE_NAMES), "count": len(SUITE_NAMES),
+             "counts": {"passed": 2, "failed": 0, "skipped": 0, "error": 0}, "pytest_exit": 0, "complete": True,
+             "all_passed": True, "ran_at": "t"}
+    gate = {"reuse_of": "#222", "acceptance": ACCEPT, "run_commit": commit,
+            "names_sha256": S3.names_digest(RC.R.EXPECTED_NAMES), "count": 54}
+    return {"suite": suite, "study3_seeds": dict(repo["contract"]), "gate_seeds": gate}
 
 
 def _approval(repo, step: str, **override) -> dict:
@@ -452,10 +593,9 @@ def _approval(repo, step: str, **override) -> dict:
     data = {"step": step, "prereg_id": S3.PREREG_ID, "prereg_sha256": S3.PREREG_SHA256, "go": GO,
             "measurement_commit": repo["measurement"], "checked_files": S3.checked_hashes(S3.CHECKED_FILES),
             "tool_files": tools, "monitor_sha256": tools[S3.MONITOR_REL], "environment": G.current_environment(),
-            "seeds": [first, last],
-            "contract_tests": {"measurement_commit": repo["measurement"], "commands": ["pytest (test)"],
-                               "exit_codes": [0], "summaries": ["10 passed"], "at": "test",
-                               "test_files_sha256": {f: G.sha256_file(work / f) for f in S3.CONTRACT_TEST_FILES}}}
+            "seeds": [first, last], "contract_tests": _contract_tests(repo),
+            "prior_acceptance": {p: {"review": ACCEPT, "external_sha256": repo["accepted"].get(p, "0" * 64)}
+                                 for p in S3.PRIOR[step]}}
     if step in S3.MEASURE_STEPS:
         data["seed_recheck"] = {"use": step, "range": [first, last], "result": "no_overlap",
                                 "checked_at_commit": repo["measurement"], "known_non_seed_mentions": [],
@@ -464,10 +604,13 @@ def _approval(repo, step: str, **override) -> dict:
     return data
 
 
-def _commit(work: Path, files: dict[str, str], message: str) -> None:
+def _commit(work: Path, files: dict[str, str | bytes], message: str) -> None:
     for rel, text in files.items():
         (work / rel).parent.mkdir(parents=True, exist_ok=True)
-        (work / rel).write_text(text, encoding="utf-8")
+        if isinstance(text, bytes):
+            (work / rel).write_bytes(text)
+        else:
+            (work / rel).write_text(text, encoding="utf-8")
     _git(work, "add", "-A")
     _git(work, "commit", "--quiet", "-m", message)
     _git(work, "push", "--quiet", "origin", "main")
@@ -478,55 +621,127 @@ def _commit_approval(repo, step, data) -> None:
             f"approve {step}")
 
 
-def _commit_records(repo, step) -> None:
-    _git(repo["work"], "add", "-A")
-    _git(repo["work"], "commit", "--quiet", "-m", f"record {step}")
-    _git(repo["work"], "push", "--quiet", "origin", "main")
-
-
-def fake_tools(fail: dict | None = None, *, individual=None, calls: list | None = None):
-    """偽の測定・確認・解析（脳を作らない）。fail：確認の名 → 不成立にする seed の集合。"""
+def fake_tools(fail: dict | None = None, *, individual=None, calls: Path | None = None):
+    """偽の測定・確認・解析（脳を作らない）。fail：確認の名 → 不成立にする seed の集合。worker は fork した子なので、呼ばれた
+    ことは calls のファイルに書く（親の変数には残らない）。"""
     fail = fail or {}
+
+    def note(what: str) -> None:
+        if calls is not None:
+            with open(calls, "a", encoding="utf-8") as f:
+                f.write(what + "\n")
 
     def check(data, seed, exp):
         assert data["meta"]["seed"] == seed and data["run"] == {"seed": seed, "fake": True}
+        note(f"check {seed}")
         return {k: (["偽の不成立"] if seed in fail.get(k, ()) else []) for k in C.PER_INDIVIDUAL}
 
+    def arithmetic(run, exp):
+        note(f"arithmetic {run['seed']}")
+        return ["偽の算術の不一致"] if run["seed"] in fail.get("arithmetic", ()) else []
+
     def ind(run):
-        if calls is not None:
-            calls.append(run["seed"])
+        note(f"individual {run['seed']}")
         return {"seed": run["seed"]}
     return SimpleNamespace(
         measure=SimpleNamespace(plan_from=lambda d, f: "plan"),
-        checks=SimpleNamespace(make_expected=lambda *a, **k: k, check_individual=check),
+        checks=SimpleNamespace(make_expected=lambda *a, **k: k, check_individual=check, arithmetic_problems=arithmetic),
         analysis=SimpleNamespace(individual=individual or ind, load_prereg=lambda: {},
                                  aggregate=lambda inds, pre: {"fake_result": sorted(inds)}))
 
 
-def _ctx(work: Path, tools=None, *, measure=None, **kw) -> "S3.Context":
+def _ctx(work: Path, tools=None, *, measure=None, local: Path | None = None, **kw) -> "S3.Context":
     kw.setdefault("children_peak", lambda: 0)
     kw.setdefault("seed_scan", lambda git, a, b: [])
+    kw.setdefault("collect", lambda root, files: list(SUITE_NAMES))
+    kw.setdefault("gate_pass", lambda git, prereg: [])
     tools = tools or fake_tools()
-    return S3.Context(git=S3.Git(work), root=work, attempts_dir=work / S3.ATTEMPTS_REL, canonical=lambda git: None,
-                      load_tools=lambda root: tools,
+    return S3.Context(git=S3.Git(work), root=work, attempts_dir=local or work.parent / "local_attempts",
+                      canonical=lambda git: None, load_tools=lambda root: tools,
                       measure=measure or (lambda t, seed, plan: {"seed": seed, "fake": True}), **kw)
 
 
 def _run(repo, step, out=None, fixed=None, **ctx_kw):
-    ctx = _ctx(repo["work"], **ctx_kw)
+    ctx = _ctx(repo["work"], local=repo["local"], **ctx_kw)
     return S3.run_step(step, DECL, fixed or make_test_fixed(), S3.PREREG_SHA256, repo["tmp"] / (out or step), ctx)
 
 
+def _external(repo, step: str, out: Path, record: Path, inp: Path | None, **change) -> dict:
+    """monitor の external.json の手で作った写し（決めた欄。資源の値は上限の中の手で置いた値）。"""
+    local, d = repo["local"], S3.PREREG_SHA256
+    claim = json.loads((local / S3.claim_name(step, d)).read_text(encoding="utf-8"))
+    attempts = [p for p in local.iterdir() if p.name.startswith(f"study3-{step}-attempt-")]
+    attempt = json.loads(attempts[0].read_text(encoding="utf-8")) if attempts else {}
+    fc = attempt.get("final_check") or {}
+    approval_raw = G.Git(repo["work"]).show(claim["head"], f"{S3.APPROVALS_REL}/study3_{step}.json")
+    status = attempt.get("status", "unconfirmed")
+    limits = MON.limits_of(FIXED, step)
+    ext = {"started": True, "refused": None, "exit_code": {"completed": 0, "invalid": 3, "failed": 4}.get(status, 5),
+           "stopped_by_monitor": None, "stopped_processes": 0, "remaining_after_stop": 0, "leftover_after_exit": 0,
+           "remaining_after_leftover_stop": 0, "unreadable_at_stop": 0, "identity_unknown": False,
+           "max_session_processes": 2, "repo_head": claim["head"],
+           "approval_sha256": hashlib.sha256(approval_raw).hexdigest(),
+           "monitor_sha256": json.loads(approval_raw)["monitor_sha256"],
+           "command": MON.tool_command(repo["work"].resolve(), step, out.resolve(),
+                                       None if inp is None else inp.resolve(), True),
+           "tool_stdout_category": MON.stream_category(record / "tool_stdout.txt", "stdout"),
+           "tool_stderr_category": MON.stream_category(record / "tool_stderr.txt", "stderr"),
+           "wall_seconds_to_exit": fc.get("wall_seconds", 1.0) + 0.5, "ru_maxrss_bytes_tree": 10 ** 8,
+           "max_process_hwm_bytes": 10 ** 8, "max_session_rss_sum_bytes": 2 * 10 ** 8,
+           "monitor_self_maxrss_bytes": 2 * 10 ** 7, "out_dir_bytes": MON.scope_bytes(out),
+           "sealed_dir_bytes": fc.get("sealed_bytes", MON.scope_bytes(out / "sealed")), "record_dir_bytes": 100,
+           "disk_total_bytes": MON.disk_total([out, record] + ([inp] if inp else [])) + 100,
+           "oom_kills_before": 0, "oom_kills_after": 0, "child_cgroup_same_as_monitor": True,
+           "cgroup_after_readable": True, "session": {"sid": 1, "born": 1}, "mem_total_bytes": 8 * 10 ** 9,
+           "mem_available_bytes_at_start": 7 * 10 ** 9, "disk_free_bytes_at_start": 2 * 10 ** 9, "cpu_count": 2,
+           "limits": limits, "cgroup_effective_limit": None}
+    ext.update(change)
+    ext["monitor_verdict"] = MON.monitor_verdict(ext, limits)
+    return ext
+
+
+def _accept(repo, step: str, *, out: str | None = None, inp: Path | None = None, monitor_exit: int = 0,
+            monitor_stderr: bytes = b"", commit: bool = True, external: dict | None = None,
+            **change) -> tuple[dict, dict[str, bytes]]:
+    """外部の受理（monitor_0045 の acceptance）を、手で作った external.json で行い、main に置く記録を commit する。"""
+    tmp = repo["tmp"]
+    out_dir = tmp / (out or step)
+    record = tmp / f"record-{step}-{len(list(tmp.glob('record-*')))}"
+    record.mkdir()
+    public = out_dir / "public_report.json"
+    attempts = [p for p in repo["local"].iterdir() if p.name.startswith(f"study3-{step}-attempt-")]
+    printed = json.loads(public.read_text()) if public.exists() else \
+        (json.loads(attempts[0].read_text()).get("public") if attempts else None)
+    (record / "tool_stdout.txt").write_text("" if printed is None else json.dumps(printed, ensure_ascii=False) + "\n")
+    (record / "tool_stderr.txt").write_bytes(b"")
+    ext = external if external is not None else _external(repo, step, out_dir, record, inp, **change)
+    if ext != {}:
+        (record / "external.json").write_text(json.dumps(ext, ensure_ascii=False))
+    (tmp / "mon_out").write_bytes(b"")
+    (tmp / "mon_err").write_bytes(monitor_stderr)
+    acc, files = MON.acceptance(repo=repo["work"], step=step, record=record, out=out_dir, inp=inp,
+                                monitor_exit=monitor_exit, monitor_stdout=tmp / "mon_out",
+                                monitor_stderr=tmp / "mon_err", tool=S3, git=S3.Git(repo["work"]),
+                                remnants=lambda sid, born: 0, attempts_dir=repo["local"])
+    if commit and files:
+        _commit(repo["work"], {f"{S3.ATTEMPTS_REL}/{n}": b for n, b in files.items()}, f"record {step}")
+        repo["accepted"][step] = hashlib.sha256(files[S3.external_name(step, S3.PREREG_SHA256)]).hexdigest()
+    return acc, files
+
+
 def _through(repo, last: str, **kw) -> dict:
-    """容量 → smoke → 本番 → 解析 を、last まで順に完了させる（記録を main に入れる）。"""
+    """容量 → smoke → 本番 → 解析 を、last まで順に完了させ、外部の受理の記録を main に入れる。"""
     outcomes = {}
     for step in S3.STEPS[:S3.STEPS.index(last) + 1]:
         _commit_approval(repo, step, _approval(repo, step))
+        inp = None
         if step == "analysis":
-            kw = kw | {"analysis_input": repo["tmp"] / "main" / "sealed"}
+            inp = repo["tmp"] / "main" / "sealed"
+            kw = kw | {"analysis_input": inp}
         outcomes[step] = _run(repo, step, **kw)
         assert outcomes[step].status == "completed", step
-        _commit_records(repo, step)
+        acc, _files = _accept(repo, step, inp=inp)
+        assert acc["outcome_class"] == "accepted_completed", (step, acc["checks"], acc["limits_within"])
     return outcomes
 
 
@@ -538,8 +753,9 @@ def test_the_four_steps_run_in_order_and_publish_only_their_allowed_outputs(repo
     ok = {c: "ok" for c in S3.CHECK_IDS}
     assert out["smoke"].public == {"prereg_sha256": d, "step": "smoke", "status": "completed", "checks": ok}
     assert out["main"].public == {"prereg_sha256": d, "step": "main", "status": "completed", "checks": ok}
+    result = repo["tmp"] / "analysis" / "sealed" / "analysis_result.json"
     assert out["analysis"].public == {"prereg_sha256": d, "step": "analysis", "status": "completed", "checks": ok,
-                                      "result": {"fake_result": [1, 2]}}
+                                      "result_sha256": G.sha256_file(result)}     # 結果の本体は公開しない
     sealed = repo["tmp"] / "main" / "sealed"
     assert sorted(p.name for p in sealed.iterdir() if p.name.startswith("individual_")) == \
         ["individual_1.json.gz", "individual_2.json.gz"]
@@ -549,6 +765,47 @@ def test_the_four_steps_run_in_order_and_publish_only_their_allowed_outputs(repo
     for step in S3.STEPS:
         tip = G.Git(repo["work"]).remote_refs(S3.CLAIM_REF_PREFIX)[S3.claim_ref(step, d)]
         assert _git(repo["work"], "ls-tree", "--name-only", tip).split() == ["attempt.completed.json", "claim.json"]
+        main_record = json.loads((repo["work"] / S3.ATTEMPTS_REL / S3.attempt_name(step, d, "completed")).read_text())
+        assert "final_check" not in main_record                    # 資源の生の値は main に置かない
+        local_record = json.loads((repo["local"] / S3.attempt_name(step, d, "completed")).read_text())
+        assert set(local_record["final_check"]) == S3.FINAL_CHECK_KEYS
+
+
+def test_the_result_body_is_published_only_by_the_separate_step_after_acceptance(repo, capsys) -> None:
+    _through(repo, "analysis")
+    ctx = _ctx(repo["work"], local=repo["local"])
+    sealed = repo["tmp"] / "analysis" / "sealed"
+    dest = repo["tmp"] / "published" / "result.json"
+    rep = S3.publish_result(sealed, dest, make_test_fixed(), S3.PREREG_SHA256, ctx)
+    assert rep == {"prereg_sha256": S3.PREREG_SHA256, "status": "published",
+                   "result_sha256": G.sha256_file(sealed / "analysis_result.json")}
+    assert dest.read_bytes() == (sealed / "analysis_result.json").read_bytes()
+    with pytest.raises(S3.AttemptRefused):
+        S3.publish_result(sealed, dest, make_test_fixed(), S3.PREREG_SHA256, ctx)          # 上書きしない
+    with pytest.raises(S3.AttemptRefused):
+        S3.publish_result(sealed, repo["work"] / "x.json", make_test_fixed(), S3.PREREG_SHA256, ctx)
+    copy_dir = repo["tmp"] / "tampered"
+    shutil.copytree(sealed, copy_dir)
+    os.chmod(copy_dir / "analysis_result.json", 0o600)
+    (copy_dir / "analysis_result.json").write_text("{}")
+    with pytest.raises(S3.AttemptRefused):
+        S3.publish_result(copy_dir, repo["tmp"] / "p2.json", make_test_fixed(), S3.PREREG_SHA256, ctx)
+    code = S3.main(["--publish", "--input", str(sealed), "--out", str(repo["tmp"] / "p3.json")], ctx=ctx)
+    printed = capsys.readouterr().out.strip().splitlines()
+    assert code == S3.EXIT_DONE and len(printed) == 1 and json.loads(printed[0])["status"] == "published"
+    assert S3.main(["--publish", "--step", "analysis", "--input", str(sealed), "--out", str(repo["tmp"] / "p4")],
+                   ctx=ctx) == S3.EXIT_REFUSED
+
+
+def test_publication_is_refused_without_the_external_acceptance(repo) -> None:
+    _through(repo, "main")
+    _commit_approval(repo, "analysis", _approval(repo, "analysis"))
+    inp = repo["tmp"] / "main" / "sealed"
+    assert _run(repo, "analysis", analysis_input=inp).status == "completed"
+    ctx = _ctx(repo["work"], local=repo["local"])
+    with pytest.raises(S3.AttemptRefused):
+        S3.publish_result(repo["tmp"] / "analysis" / "sealed", repo["tmp"] / "p.json", make_test_fixed(),
+                          S3.PREREG_SHA256, ctx)
 
 
 def test_an_invalid_smoke_names_only_the_failed_checks_and_stops_the_main(repo) -> None:
@@ -558,20 +815,118 @@ def test_an_invalid_smoke_names_only_the_failed_checks_and_stops_the_main(repo) 
     assert outcome.status == "invalid" and outcome.exit_code == S3.EXIT_INVALID
     assert outcome.public["checks"] == {c: ("fail" if c == "OP8" else "ok") for c in S3.CHECK_IDS}
     assert set(outcome.public) == {"prereg_sha256", "step", "status", "checks"}
-    _commit_records(repo, "smoke")
+    acc, files = _accept(repo, "smoke")
+    d = S3.PREREG_SHA256
+    assert acc["outcome_class"] == "invalid" and acc["checks"] is None and acc["limits_within"] is None
+    assert sorted(files) == sorted([S3.claim_name("smoke", d), S3.attempt_name("smoke", d, "invalid"),
+                                    S3.external_name("smoke", d)])
+    assert "final_check" not in json.loads(files[S3.attempt_name("smoke", d, "invalid")])
     _commit_approval(repo, "main", _approval(repo, "main"))
     with pytest.raises(S3.AttemptRefused):
         _run(repo, "main")
 
 
-def test_the_analysis_computes_no_quantity_when_any_check_fails(repo) -> None:
-    _through(repo, "main")
-    _commit_approval(repo, "analysis", _approval(repo, "analysis"))
-    calls = []
-    outcome = _run(repo, "analysis", tools=fake_tools({"OP13": {2}}, calls=calls),
-                   analysis_input=repo["tmp"] / "main" / "sealed")
-    assert outcome.status == "invalid" and "result" not in outcome.public and calls == []
-    assert outcome.public["checks"]["OP13"] == "fail"
+def _analysis_worker(tmp: Path, tools, *, seeds=(1, 2, 3), records=None, root: Path = ROOT) -> dict:
+    """解析の worker を、この作業木の上で直に（fork せずに）走らせ、封印の worker_result を返す（脳を作らない）。"""
+    src = tmp / "main_sealed"
+    src.mkdir()
+    for seed in seeds:
+        data = (records or {}).get(seed, {"seed": seed, "fake": True})
+        (src / S3.individual_name(seed)).write_bytes(S3.record_bytes({"seed": seed}, data))
+    meta = {"analysis_input": str(src), "main_sealed_sha256": G.Sealed(src, 0).digest(),
+            "identity": S3.current_identity(root, S3.CHECKED_FILES), "tool_files": S3.tool_file_hashes(root),
+            "measurement_commit": "c" * 40, "prereg_sha256": S3.PREREG_SHA256}
+    sealed = G.Sealed(tmp / "out" / "sealed", 10 ** 9).open()
+    ctx = SimpleNamespace(load_tools=lambda r: tools, root=root, checked_files=S3.CHECKED_FILES)
+    S3.analysis_worker("analysis", DECL, make_test_fixed(), range(seeds[0], seeds[-1] + 1), sealed, ctx, meta)
+    return json.loads((sealed.path / "worker_result.json").read_text(encoding="utf-8"))
+
+
+def _events(path: Path) -> list[str]:
+    return path.read_text().splitlines() if path.exists() else []
+
+
+def _tools_for(tmp: Path, results: dict, *, arithmetic=None, on_arith=None):
+    """check_individual の結末を seed ごとに決めた偽の部品。呼ばれた順を calls のファイルに書く。"""
+    calls = tmp / "calls.txt"
+
+    def note(x):
+        with open(calls, "a") as f:
+            f.write(x + "\n")
+
+    def check(data, seed, exp):
+        note(f"check {seed}")
+        return {k: (["x"] if k in results.get(seed, ()) else []) for k in C.PER_INDIVIDUAL}
+
+    def arith(run, exp):
+        note(f"arithmetic {run['seed']}")
+        if on_arith:
+            on_arith(run["seed"])
+        return (arithmetic or {}).get(run["seed"], [])
+
+    def ind(run):
+        note(f"individual {run['seed']}")
+        return {"seed": run["seed"]}
+    tools = SimpleNamespace(measure=SimpleNamespace(plan_from=lambda d, f: PLAN),
+                            checks=SimpleNamespace(make_expected=lambda *a: "exp", check_individual=check,
+                                                   arithmetic_problems=arith),
+                            analysis=SimpleNamespace(individual=ind, load_prereg=lambda: {},
+                                                     aggregate=lambda inds, pre: {"n": len(inds)}))
+    return tools, calls
+
+
+def test_the_analysis_checks_all_records_before_any_arithmetic_or_quantity(tmp_path) -> None:
+    tools, calls = _tools_for(tmp_path, {3: {"OP5"}})               # 先頭は有効、後ろの記録が無効
+    res = _analysis_worker(tmp_path, tools)
+    assert res["status"] == "invalid" and res["failed_checks"] == ["OP5"] and res["stage"] == "technical"
+    assert _events(calls) == ["check 1", "check 2", "check 3"]
+    assert not (tmp_path / "out" / "sealed" / "analysis_result.json").exists()
+
+
+def test_an_earlier_technical_failure_stops_the_arithmetic_of_the_same_individual(tmp_path) -> None:
+    tools, calls = _tools_for(tmp_path, {1: {"OP3"}}, arithmetic={1: ["would fail"]})
+    res = _analysis_worker(tmp_path, tools)
+    assert res["failed_checks"] == ["OP3"] and "arithmetic 1" not in _events(calls)
+
+
+def test_an_arithmetic_mismatch_is_invalid_without_quantities(tmp_path) -> None:
+    tools, calls = _tools_for(tmp_path, {}, arithmetic={2: ["mismatch"]})
+    res = _analysis_worker(tmp_path, tools)
+    assert res["status"] == "invalid" and res["failed_checks"] == ["OP13"] and res["stage"] == "arithmetic"
+    assert _events(calls) == ["check 1", "check 2", "check 3", "arithmetic 1", "arithmetic 2", "arithmetic 3"]
+
+
+def test_a_record_changed_during_the_second_pass_is_invalid_without_quantities(tmp_path) -> None:
+    def tamper(seed):
+        if seed == 1:
+            path = tmp_path / "main_sealed" / S3.individual_name(2)
+            path.write_bytes(S3.record_bytes({"seed": 2}, {"seed": 2, "fake": True, "changed": True}))
+    tools, calls = _tools_for(tmp_path, {}, on_arith=tamper)
+    res = _analysis_worker(tmp_path, tools)
+    assert res["status"] == "invalid" and "records" in res["failed_checks"]
+    assert not any(e.startswith("individual") for e in _events(calls))
+
+
+def test_the_analysis_runs_quantities_only_after_both_passes(tmp_path) -> None:
+    tools, calls = _tools_for(tmp_path, {})
+    res = _analysis_worker(tmp_path, tools)
+    assert res["status"] == "valid" and res["stage"] == "done" and len(res["result_sha256"]) == 64
+    assert _events(calls) == [f"{k} {s}" for k in ("check", "arithmetic", "individual") for s in (1, 2, 3)]
+
+
+def test_the_real_technical_checks_stop_hand_made_records_before_the_arithmetic(tmp_path) -> None:
+    """実物の check_individual（宣言・設計図から作った基準）を、手で作った記録に当てる。技術の確認で止まり、算術と量に進まない。"""
+    called = []
+
+    def trap(*a, **k):
+        called.append(1)
+        return []
+    tools = SimpleNamespace(measure=SimpleNamespace(plan_from=lambda d, f: PLAN),
+                            checks=SimpleNamespace(make_expected=C.make_expected, check_individual=C.check_individual,
+                                                   arithmetic_problems=trap),
+                            analysis=SimpleNamespace(individual=trap, load_prereg=dict, aggregate=trap))
+    res = _analysis_worker(tmp_path, tools, seeds=(1, 2), records={1: _blank_run(), 2: _blank_run()})
+    assert res["status"] == "invalid" and res["stage"] == "technical" and called == []
 
 
 def test_a_capacity_step_that_fails_its_checks_publishes_only_the_status(repo) -> None:
@@ -581,8 +936,10 @@ def test_a_capacity_step_that_fails_its_checks_publishes_only_the_status(repo) -
                                                               "status": "invalid"}
 
 
-REFUSALS = ["no_approval", "prereg", "go_generic", "contract_missing", "contract_exit", "contract_file",
-            "monitor", "seeds", "tool_changed_after_approval", "seed_scan_unknown", "out_not_empty"]
+REFUSALS = ["no_approval", "prereg", "go_generic", "contract_missing", "suite_exit", "suite_file", "suite_names",
+            "seed_claim_missing", "seed_result_commit", "seed_go_unbound", "gate_reuse", "gate_run_commit",
+            "suite_command", "gate_pass", "monitor",
+            "seeds", "tool_changed_after_approval", "seed_scan_unknown", "out_not_empty"]
 
 
 @pytest.mark.parametrize("problem", REFUSALS)
@@ -590,16 +947,33 @@ def test_capacity_is_refused_before_any_claim_when_records_do_not_match(repo, pr
     work = repo["work"]
     data = _approval(repo, "capacity")
     ctx_kw = {}
+    ct = data["contract_tests"]
     if problem == "prereg":
         data["prereg_sha256"] = "0" * 64
     elif problem == "go_generic":
         data["go"] = "https://github.com/ushinonaruki/anima-ll/pull/999"
     elif problem == "contract_missing":
         del data["contract_tests"]
-    elif problem == "contract_exit":
-        data["contract_tests"]["exit_codes"] = [1]
-    elif problem == "contract_file":
-        data["contract_tests"]["test_files_sha256"][S3.CONTRACT_TEST_FILES[0]] = "0" * 64
+    elif problem == "suite_exit":
+        ct["suite"]["pytest_exit"] = 1
+    elif problem == "suite_file":
+        ct["suite"]["files_sha256"][S3.CONTRACT_SUITE[0]] = "0" * 64
+    elif problem == "suite_names":
+        ctx_kw["collect"] = lambda root, files: SUITE_NAMES + ["tests.integration.test_x::test_c"]
+    elif problem == "seed_claim_missing":
+        ct["study3_seeds"]["claim_digest"] = "0" * 64
+    elif problem == "seed_result_commit":
+        ct["study3_seeds"]["result_commit"] = repo["measurement"]
+    elif problem == "seed_go_unbound":
+        ct["study3_seeds"]["go"] = GO
+    elif problem == "gate_reuse":
+        ct["gate_seeds"]["count"] = 53
+    elif problem == "gate_run_commit":
+        ct["gate_seeds"]["run_commit"] = "0" * 40
+    elif problem == "suite_command":
+        ct["suite"]["command"] = ct["suite"]["command"][:-1]
+    elif problem == "gate_pass":
+        ctx_kw["gate_pass"] = lambda git, prereg: ["関門の記録が main にそろっていない"]
     elif problem == "monitor":
         data["monitor_sha256"] = "0" * 64
     elif problem == "seeds":
@@ -616,7 +990,28 @@ def test_capacity_is_refused_before_any_claim_when_records_do_not_match(repo, pr
         (repo["tmp"] / "capacity" / "x").write_text("x")
     with pytest.raises((S3.AttemptRefused, S3.DeclarationMismatch)):
         _run(repo, "capacity", **ctx_kw)
-    assert G.Git(work).remote_refs(S3.CLAIM_REF_PREFIX) == {}
+    assert not any(r.startswith(f"{S3.CLAIM_REF_PREFIX}/capacity/")
+                   for r in G.Git(work).remote_refs(S3.CLAIM_REF_PREFIX))
+
+
+def test_the_approval_needs_the_prior_acceptance_of_the_external_record(repo) -> None:
+    _through(repo, "capacity")
+    for broken in ({}, {"capacity": {"review": ACCEPT, "external_sha256": "0" * 64}},
+                   {"capacity": {"review": "https://github.com/x", "external_sha256": repo["accepted"]["capacity"]}}):
+        _commit_approval(repo, "smoke", _approval(repo, "smoke", prior_acceptance=broken))
+        with pytest.raises(S3.AttemptRefused):
+            _run(repo, "smoke")
+    _commit_approval(repo, "smoke", _approval(repo, "smoke"))
+    assert _run(repo, "smoke").status == "completed"
+
+
+def test_a_prior_step_without_its_external_acceptance_on_main_blocks_the_next_step(repo) -> None:
+    _commit_approval(repo, "capacity", _approval(repo, "capacity"))
+    assert _run(repo, "capacity").status == "completed"
+    _accept(repo, "capacity", commit=False)
+    _commit_approval(repo, "smoke", _approval(repo, "smoke"))
+    with pytest.raises(S3.AttemptRefused):
+        _run(repo, "smoke")
 
 
 def test_steps_are_refused_without_the_completed_earlier_step(repo) -> None:
@@ -656,6 +1051,17 @@ def test_the_analysis_input_must_match_the_main_seal(repo) -> None:
     assert _run(repo, "analysis", analysis_input=good).status == "completed"   # 封印の SHA-256 が同じ写しなら使える
 
 
+def test_the_analysis_through_the_supervisor_computes_no_quantity_when_any_check_fails(repo) -> None:
+    _through(repo, "main")
+    _commit_approval(repo, "analysis", _approval(repo, "analysis"))
+    calls = repo["tmp"] / "calls.txt"
+    outcome = _run(repo, "analysis", tools=fake_tools({"OP13": {2}}, calls=calls),
+                   analysis_input=repo["tmp"] / "main" / "sealed")
+    assert outcome.status == "invalid" and "result_sha256" not in outcome.public
+    assert outcome.public["checks"]["OP13"] == "fail"
+    assert _events(calls) == ["check 1", "check 2"]               # 算術にも量にも進まない（fork した子の記録）
+
+
 def test_a_worker_exception_is_a_failure_with_only_the_category(repo, capsys) -> None:
     _commit_approval(repo, "capacity", _approval(repo, "capacity"))
 
@@ -667,6 +1073,11 @@ def test_a_worker_exception_is_a_failure_with_only_the_category(repo, capsys) ->
     printed = capsys.readouterr()
     assert "secret" not in printed.out + printed.err
     assert (repo["tmp"] / "capacity" / "sealed" / "worker_failure.json").exists()
+    acc, files = _accept(repo, "capacity", commit=False)
+    d = S3.PREREG_SHA256
+    assert acc["outcome_class"] == "failed" and acc["failure_category"] == "exception"
+    assert files[S3.attempt_name("capacity", d, "failed")] == \
+        (repo["local"] / S3.attempt_name("capacity", d, "failed")).read_bytes()          # 失敗の記録は書いたまま
 
 
 def test_the_time_limit_stops_the_worker_as_a_resource_limit_failure(repo) -> None:
@@ -689,9 +1100,23 @@ def test_a_child_process_of_the_worker_makes_the_step_fail(repo) -> None:
     assert outcome.status == "failed" and outcome.public["category"] == "exception"
 
 
+@pytest.mark.parametrize("suffix", [".completed.json", "public_report.json"])
+def test_a_local_write_failure_after_the_canonical_result_is_unconfirmed(repo, monkeypatch, suffix) -> None:
+    _commit_approval(repo, "capacity", _approval(repo, "capacity"))
+    real = G.write_exclusive
+
+    def failing(path, data, **kw):
+        if str(path).endswith(suffix):
+            raise OSError("disk")
+        return real(path, data, **kw)
+    monkeypatch.setattr(G, "write_exclusive", failing)
+    outcome = _run(repo, "capacity")
+    assert outcome.status == "unconfirmed" and outcome.exit_code == S3.EXIT_UNCONFIRMED and outcome.public is None
+
+
 def test_main_prints_only_the_public_report_and_refuses_without_input_for_analysis(repo, capsys) -> None:
     _commit_approval(repo, "capacity", _approval(repo, "capacity"))
-    ctx = _ctx(repo["work"])
+    ctx = _ctx(repo["work"], local=repo["local"])
     original = S3.run_step
 
     def run_step(step, decl, fixed, digest, out, ctx_):
@@ -705,6 +1130,46 @@ def test_main_prints_only_the_public_report_and_refuses_without_input_for_analys
     assert code == S3.EXIT_DONE and len(printed) == 1 and json.loads(printed[0])["status"] == "completed"
     assert S3.main(["--step", "analysis", "--out", str(repo["tmp"] / "a")], ctx=ctx) == S3.EXIT_REFUSED
     assert S3.main(["--step", "main", "--out", str(repo["tmp"] / "b")], ctx=ctx) == S3.EXIT_DONE   # --execute なし
+    assert S3.main(["--out", str(repo["tmp"] / "c")], ctx=ctx) == S3.EXIT_REFUSED              # 段も公開もない
+
+
+# ---- 関門の valid_pass の同一性（#226。手で置いた git の口。main の実物の記録を読む） ------------------------------------
+
+class _StubGit:
+    def __init__(self, files: dict[str, bytes], refs: dict[str, str], blobs: dict[str, bytes]):
+        self.files, self.refs, self.blobs = files, refs, blobs
+
+    def show(self, rev, rel):
+        return self.files.get(rel)
+
+    def remote_refs(self, prefix):
+        return dict(self.refs)
+
+    def run(self, *args, **kw):
+        data = self.blobs.get(args[-1])
+        return SimpleNamespace(returncode=0 if data is not None else 1, stdout=data or b"")
+
+
+def _gate_stub() -> tuple[dict, dict, dict]:
+    decl = G.CHECKED_FILES["declaration"][1]
+    names = [G.claim_name("gate", decl), G.attempt_name("gate", decl, "completed"), f"gate-external-{decl}.json"]
+    files = {f"{S3.ATTEMPTS_REL}/{n}": (EXP / "attempts" / n).read_bytes() for n in names}
+    rec = json.loads(files[f"{S3.ATTEMPTS_REL}/{names[1]}"])
+    tip = rec["shared_attempt_commit"]
+    blob = json.dumps({k: v for k, v in rec.items() if k != "shared_attempt_commit"}).encode()
+    return files, {G.claim_ref("gate", decl): tip}, {f"{tip}:attempt.completed.json": blob}
+
+
+def test_the_gate_valid_pass_is_verified_from_the_records_on_main_and_the_canonical_tip() -> None:
+    files, refs, blobs = _gate_stub()
+    assert S3.verify_gate_pass(_StubGit(files, refs, blobs), PREREG) == []
+    tampered = dict(files)
+    key = next(k for k in files if "attempt-" in k)
+    tampered[key] = files[key] + b" "
+    assert S3.verify_gate_pass(_StubGit(tampered, refs, blobs), PREREG)
+    assert S3.verify_gate_pass(_StubGit(files, {k: "0" * 40 for k in refs}, blobs), PREREG)
+    assert S3.verify_gate_pass(_StubGit({k: v for k, v in files.items() if "external" not in k}, refs, blobs), PREREG)
+    assert S3.verify_gate_pass(_StubGit(files, refs, {}), PREREG)
 
 
 # ---- 共通の monitor ---------------------------------------------------------------------------------------------
@@ -735,20 +1200,39 @@ def test_the_monitor_reads_the_effective_v1_limit_over_the_ancestors(tmp_path) -
     assert [lv["own"] for lv in info["levels"]] == [True, False, False] and MON.oom_kills(info) == 2
     limits = {"total_bytes": 4 * 1024 ** 3, "disk_bytes": 10}
     assert MON.preflight(limits, tmp_path / "out", tmp_path, info) == "cgroup_headroom_below_total_limit"
+    (mem / "a" / "memory.limit_in_bytes").unlink()                  # 途中の階のファイルがない：分からない
+    info = MON.effective_cgroup(proc)
+    assert not info["readable"] and info["reason"] == "level_unreadable"
+
+
+def test_the_monitor_refuses_hidden_ancestors(tmp_path) -> None:
+    mem = tmp_path / "sys" / "memory"
+    _level(mem / "b", {"memory.limit_in_bytes": "6000000000", "memory.usage_in_bytes": "10"})
+    _level(mem, {"memory.limit_in_bytes": "9223372036854771712", "memory.usage_in_bytes": "10"})
+    proc = _fake_proc(tmp_path, f"40 38 0:33 /a {mem} rw - cgroup cgroup rw,memory\n", "4:memory:/a/b\n")
+    info = MON.effective_cgroup(proc)
+    assert not info["readable"] and "hidden_ancestors" in info["reasons"]
+    assert info["hierarchies"][0]["hidden_ancestors"] is True
 
 
 def test_the_monitor_reads_v2_and_refuses_when_its_own_level_is_unreadable(tmp_path) -> None:
     root = tmp_path / "sys" / "unified"
+    _level(root, {"cgroup.controllers": "cpu memory pids"})
     _level(root / "x" / "y", {"memory.max": "max", "memory.current": "10"})
     _level(root / "x", {"memory.max": "7000000000", "memory.current": "20"})
     proc = _fake_proc(tmp_path, f"41 38 0:34 / {root} rw - cgroup2 cgroup2 rw\n", "0::/x/y\n")
     info = MON.effective_cgroup(proc)
     assert info["readable"] and info["effective_limit"] == 7000000000 and info["min_headroom"] == 6999999980
+    (root / "x" / "memory.max").unlink()                            # 本当の根でない途中の階：分からない
+    assert MON.effective_cgroup(proc)["reason"] == "level_unreadable"
+    (root / "x" / "memory.max").write_text("7000000000")
     (root / "x" / "y" / "memory.max").unlink()
     info = MON.effective_cgroup(proc)
     assert not info["readable"] and info["reason"] == "own_level_unreadable"
     assert MON.preflight({"total_bytes": 1, "disk_bytes": 1}, tmp_path / "o", tmp_path, info) == \
         "cgroup_own_level_unreadable"
+    (root / "cgroup.controllers").write_text("cpu pids")            # memory を制御しない v2 は数えない
+    assert MON.effective_cgroup(proc)["reason"] == "no_memory_controller_visible"
     empty = tmp_path / "p2"
     empty.mkdir()
     (empty / "mountinfo").write_text("")
@@ -759,13 +1243,20 @@ def test_the_monitor_reads_v2_and_refuses_when_its_own_level_is_unreadable(tmp_p
 def test_this_container_has_a_readable_effective_cgroup() -> None:
     info = MON.effective_cgroup()
     assert info["readable"] and any(lv["own"] for lv in info["levels"])
+    assert isinstance(MON.oom_kills(info), int)
 
 
 def test_unreadable_sizes_are_not_zero(tmp_path, monkeypatch) -> None:
     (tmp_path / "d").mkdir()
     (tmp_path / "d" / "f").write_bytes(b"12345")
+    (tmp_path / "r").mkdir()
+    (tmp_path / "r" / "g").write_bytes(b"12")
     assert MON.tree_bytes(tmp_path / "d") == 5
     assert MON.tree_bytes(tmp_path / "missing") is None
+    assert MON.scope_bytes(tmp_path / "missing") == 0                  # まだない --out は 0
+    assert MON.disk_total([tmp_path / "d", tmp_path / "r", tmp_path / "missing"]) == 7
+    (tmp_path / "link").symlink_to(tmp_path / "d")
+    assert MON.disk_total([tmp_path / "link"]) is None
     real = os.lstat
 
     def broken(path, *a, **k):
@@ -774,6 +1265,22 @@ def test_unreadable_sizes_are_not_zero(tmp_path, monkeypatch) -> None:
         return real(path, *a, **k)
     monkeypatch.setattr(MON.os, "lstat", broken)
     assert MON.tree_bytes(tmp_path / "d") is None
+    assert MON.disk_total([tmp_path / "r", tmp_path / "d"]) is None
+
+
+def test_missing_memory_fields_of_a_live_process_are_unreadable(monkeypatch) -> None:
+    leader = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    try:
+        time.sleep(0.2)
+        born = MON.start_time(leader.pid)
+        monkeypatch.setattr(MON, "_read_status", lambda pid: (None, 100, "sleep"))
+        procs, unreadable = MON.session_processes(leader.pid, born)
+        assert procs == [] and unreadable == 1                        # 生きているのに VmRSS がない：0 と扱わない
+        monkeypatch.setattr(MON, "_gone", lambda pid: True)
+        assert MON.session_processes(leader.pid, born) == ([], 0)     # 消えた・ゾンビは数えない
+    finally:
+        os.killpg(leader.pid, signal.SIGKILL)
+        leader.wait()
 
 
 def test_the_monitor_stops_only_this_session_and_counts_what_remains() -> None:
@@ -786,8 +1293,12 @@ def test_the_monitor_stops_only_this_session_and_counts_what_remains() -> None:
         assert len(procs) == 3 and unreadable == 0
         older, _ = MON.session_processes(os.getsid(0), MON.start_time(leader.pid))
         assert os.getpid() not in {p["pid"] for p in older}
+        assert MON.kill_verified(leader.pid, leader.pid, born + 10 ** 9) is False     # 生まれた時刻が合わない：送らない
+        unknown = MON.stop_session(leader.pid, None)                  # 子の生まれた時刻が分からない：止めない
+        assert unknown["identity_unknown"] and unknown["found_or_stopped"] == 0 and unknown["remaining"] == 3
+        assert leader.poll() is None
         stop = MON.stop_session(leader.pid, born)
-        assert stop["found_or_stopped"] == 3 and stop["remaining"] == 0
+        assert stop["found_or_stopped"] == 3 and stop["remaining"] == 0 and not stop["identity_unknown"]
         leader.wait(timeout=5)
         assert other.poll() is None                            # ほかのセッションは止めない
     finally:
@@ -797,6 +1308,56 @@ def test_the_monitor_stops_only_this_session_and_counts_what_remains() -> None:
             except ProcessLookupError:
                 pass
             p.wait()
+
+
+def _clean_external() -> tuple[dict, dict]:
+    limits = MON.limits_of(FIXED, "main")
+    r = {"started": True, "exit_code": 0, "wall_seconds_to_exit": 10.0, "ru_maxrss_bytes_tree": 10 ** 8,
+         "max_process_hwm_bytes": 10 ** 8, "max_session_rss_sum_bytes": 2 * 10 ** 8, "monitor_self_maxrss_bytes": 10 ** 7,
+         "out_dir_bytes": 10, "sealed_dir_bytes": 5, "record_dir_bytes": 5, "disk_total_bytes": 15,
+         "oom_kills_before": 0, "oom_kills_after": 0, "child_cgroup_same_as_monitor": True,
+         "cgroup_after_readable": True, "stopped_by_monitor": None, "remaining_after_stop": 0,
+         "remaining_after_leftover_stop": 0, "unreadable_at_stop": 0, "leftover_after_exit": 0,
+         "identity_unknown": False}
+    return r, limits
+
+
+@pytest.mark.parametrize("change, problem", [
+    ({"oom_kills_after": 1}, "oom_kills_increased"), ({"oom_kills_after": None}, "final_null_oom_kills_after"),
+    ({"child_cgroup_same_as_monitor": None}, "child_cgroup_not_same_or_unknown"),
+    ({"remaining_after_leftover_stop": 1}, "processes_remaining_after_leftover_stop"),
+    ({"leftover_after_exit": 2}, "processes_leftover_after_exit"),
+    ({"disk_total_bytes": None}, "final_null_disk_total_bytes"),
+    ({"max_process_hwm_bytes": 3 * 1024 ** 3}, "limit_per_process"),
+    ({"max_session_rss_sum_bytes": 5 * 1024 ** 3}, "limit_total"),
+    ({"disk_total_bytes": 2 * 10 ** 9}, "limit_disk"), ({"wall_seconds_to_exit": 10 ** 6}, "limit_wall"),
+    ({"stopped_by_monitor": "deadline"}, "stopped_by_monitor"), ({"identity_unknown": True}, "identity_unknown"),
+    ({"cgroup_after_readable": False}, "cgroup_after_unreadable")])
+def test_the_monitor_verdict_is_not_clean_for_each_problem(change, problem) -> None:
+    r, limits = _clean_external()
+    assert MON.monitor_verdict(r, limits) == {"clean": True, "problems": []}
+    v = MON.monitor_verdict(r | change, limits)
+    assert not v["clean"] and problem in v["problems"]
+    assert MON.monitor_verdict({"started": False}, limits)["clean"] is False
+
+
+def test_the_monitor_exit_is_not_zero_when_processes_are_left(tmp_path) -> None:
+    limits = MON.limits_of(FIXED, "analysis")
+
+    def supervise(name: str, code: str) -> tuple[int, dict]:
+        record = tmp_path / name
+        record.mkdir()
+        result = {"oom_kills_before": MON.oom_kills(MON.effective_cgroup())}
+        command = [sys.executable, "-c", code]
+        rc = MON._supervise(result, command, tmp_path, tmp_path / f"out-{name}", record, [tmp_path / f"out-{name}", record],
+                            limits, "analysis")
+        return rc, json.loads((record / "external.json").read_text())
+    rc, ext = supervise("clean", "import json,time; time.sleep(0.3); print(json.dumps({'status': 'completed'}))")
+    assert rc == MON.EXIT_CLEAN and ext["monitor_verdict"]["clean"], ext["monitor_verdict"]
+    assert ext["tool_stdout_category"] == "json_status_completed" and ext["child_cgroup_same_as_monitor"] is True
+    rc, ext = supervise("left", "import subprocess; subprocess.Popen(['sleep', '30']); print('{}')")
+    assert rc == MON.EXIT_NOT_CLEAN and "processes_leftover_after_exit" in ext["monitor_verdict"]["problems"]
+    assert ext["remaining_after_leftover_stop"] == 0
 
 
 def test_the_monitor_limits_and_output_categories(tmp_path) -> None:
@@ -814,11 +1375,63 @@ def test_the_monitor_limits_and_output_categories(tmp_path) -> None:
     assert MON.stream_category(out, "stderr") == "empty"
 
 
-def test_the_monitor_and_the_tool_agree_on_the_limits() -> None:
+def test_the_monitor_and_the_tool_agree_on_the_limits_and_the_acceptance_rules() -> None:
     for step in S3.STEPS:
         lim, mon = S3.limits_for(step, FIXED), MON.limits_of(FIXED, step)
         assert (lim.rss_per_process, lim.rss_total, lim.disk_bytes, lim.wall_seconds) == \
             (mon["per_process_bytes"], mon["total_bytes"], mon["disk_bytes"], mon["deadline_seconds"])
+    assert tuple(MON.ACCEPT_CHECKS) == S3.EXTERNAL_CHECKS and tuple(MON.LIMIT_RULES) == S3.EXTERNAL_LIMITS
+    assert set(MON.RECORDS_FOR_MAIN) == set(MON.OUTCOME_CLASSES) and MON.MONITOR_REL == S3.MONITOR_REL
+
+
+# ---- 外部の受理の分類（手で作った external.json。決めた規則だけ） --------------------------------------------------------
+
+def test_the_external_acceptance_classifies_by_the_fixed_rules(repo) -> None:
+    _commit_approval(repo, "capacity", _approval(repo, "capacity"))
+    assert _run(repo, "capacity").status == "completed"
+    d = S3.PREREG_SHA256
+    acc, files = _accept(repo, "capacity", commit=False)
+    assert acc["outcome_class"] == "accepted_completed" and acc["accepted"] is True
+    assert set(acc) == S3.EXTERNAL_KEYS and acc["sealed_sha256_recomputed_matches"] is True
+    assert sorted(files) == sorted([S3.claim_name("capacity", d), S3.attempt_name("capacity", d, "completed"),
+                                    S3.external_name("capacity", d)])
+    assert set(acc["external"]) == set(MON.REPORTABLE_EXTERNAL)
+    acc, files = _accept(repo, "capacity", commit=False, monitor_stderr=b"x")          # monitor の stderr が空でない
+    assert acc["outcome_class"] == "not_accepted" and acc["checks"]["C1"] is False and not acc["accepted"]
+    assert sorted(files) == sorted([S3.claim_name("capacity", d), S3.external_name("capacity", d)])
+    acc, _ = _accept(repo, "capacity", commit=False, max_session_rss_sum_bytes=5 * 1024 ** 3)
+    assert acc["outcome_class"] == "not_accepted" and acc["limits_within"]["total"] is False
+    acc, _ = _accept(repo, "capacity", commit=False, tool_stderr_category="other")
+    assert acc["outcome_class"] == "not_accepted" and acc["checks"]["C2"] is False
+    acc, _ = _accept(repo, "capacity", commit=False, repo_head="0" * 40)
+    assert acc["checks"]["C3"] is False
+    acc, files = _accept(repo, "capacity", commit=False, external={})                  # external.json がない
+    assert acc["outcome_class"] == "monitor_abnormal" and sorted(files) == sorted(
+        [S3.claim_name("capacity", d), S3.external_name("capacity", d)])
+    acc, _ = _accept(repo, "capacity", commit=False, monitor_exit=MON.EXIT_MONITOR_ERROR)
+    assert acc["outcome_class"] == "monitor_abnormal"
+    acc, _ = _accept(repo, "capacity", commit=False, exit_code=-9, stopped_by_monitor="deadline")
+    assert acc["outcome_class"] == "unconfirmed"
+    acc, files = _accept(repo, "capacity", commit=False, started=False)
+    assert acc["outcome_class"] == "not_started" and files == {}
+
+
+def test_a_refused_tool_without_any_claim_is_refused_before_claim(repo) -> None:
+    repo["local"].mkdir()
+    (repo["tmp"] / "smoke").mkdir()
+    record = repo["tmp"] / "rec"
+    record.mkdir()
+    (record / "tool_stdout.txt").write_text("")
+    (record / "tool_stderr.txt").write_text("走らせない：x\n")
+    ext = {"started": True, "exit_code": 2, "stopped_by_monitor": None, "session": {"sid": 1, "born": 1},
+           "tool_stdout_category": "empty", "tool_stderr_category": "tool_refusal_line", "monitor_verdict": {}}
+    (record / "external.json").write_text(json.dumps(ext))
+    (repo["tmp"] / "e").write_text("")
+    acc, files = MON.acceptance(repo=repo["work"], step="smoke", record=record, out=repo["tmp"] / "smoke", inp=None,
+                                monitor_exit=MON.EXIT_NOT_CLEAN, monitor_stdout=repo["tmp"] / "e",
+                                monitor_stderr=repo["tmp"] / "e", tool=S3, git=S3.Git(repo["work"]),
+                                remnants=lambda sid, born: 0, attempts_dir=repo["local"])
+    assert acc["outcome_class"] == "refused_before_claim" and files == {} and acc["canonical_claim_tip"] is None
 
 
 # ---- 段の値・seed の範囲 -------------------------------------------------------------------------------------------
@@ -840,13 +1453,18 @@ def test_public_reports_have_no_other_fields() -> None:
         {"prereg_sha256": d, "step": "capacity", "status": "completed", **res}
     assert S3.public_report("main", d, "failed", category="exception") == \
         {"prereg_sha256": d, "step": "main", "status": "failed", "category": "exception"}
+    assert S3.public_report("analysis", d, "completed", result_sha256="a" * 64) == \
+        {"prereg_sha256": d, "step": "analysis", "status": "completed", "checks": {c: "ok" for c in S3.CHECK_IDS},
+         "result_sha256": "a" * 64}
+    with pytest.raises(ValueError):
+        S3.public_report("analysis", d, "completed")
     with pytest.raises(ValueError):
         S3.public_report("main", d, "completed", failed_checks=["OP3"])
     with pytest.raises(ValueError):
         S3.public_report("main", d, "failed", category="other")
 
 
-# ---- 合成の seed の口 -----------------------------------------------------------------------------------------------
+# ---- 契約テストの口（--suite と、一つの GO につき一度だけの合成の seed） ---------------------------------------------------
 
 def test_the_contract_runner_expects_the_names_of_the_seed_module() -> None:
     assert len(RC.EXPECTED_NAMES) == RC.EXPECTED_COUNT == 53
@@ -877,6 +1495,74 @@ def test_the_contract_runner_judges_completeness() -> None:
     assert not RC.evaluate_run(names, skipped)["complete"]
     assert not RC.evaluate_run(names[:-1], ok)["complete"]
     assert RC.evaluate_run(None, ok)["complete"] is False
+
+
+RUN_GO = "https://github.com/ushinonaruki/anima-ll/pull/999#pullrequestreview-2468"
+
+
+def _rc_kw(repo, runner=None, collector=None, git=None) -> dict:
+    names = sorted(RC.EXPECTED_NAMES)
+    return {"git": git or G.Git(repo["work"]), "canonical": lambda g: None, "seed_scan": lambda g, a, b: [],
+            "runner": runner or (lambda root, paths, env, sealed: {"returncode": 0, "junit_problem": None,
+                                                                   "results": [[n, "passed"] for n in names]}),
+            "collector": collector or (lambda root, paths, env, sealed: list(names))}
+
+
+def _rc_args(repo, out: Path, go: str = RUN_GO, *extra: str) -> list[str]:
+    return [*extra, "--approved-commit", repo["measurement"], "--go", go, "--out", str(out)]
+
+
+def test_the_seed_contract_runs_once_per_go_and_binds_its_result_to_the_claim(repo, capsys) -> None:
+    assert RC.main(_rc_args(repo, repo["tmp"] / "c1"), **_rc_kw(repo)) == RC.EXIT_ALL_PASSED
+    printed = json.loads(capsys.readouterr().out.strip())
+    ref = RC.contract_ref(RUN_GO)
+    git = S3.Git(repo["work"])
+    tip = git.remote_refs(f"{S3.CLAIM_REF_PREFIX}/contract")[ref]
+    assert printed["result_commit"] == tip and printed["identity_unchanged"] is True
+    assert _git(repo["work"], "ls-tree", "--name-only", tip).split() == ["claim.json", "result.json"]
+    approval = _approval(repo, "capacity")
+    approval["contract_tests"]["study3_seeds"] = {"go": RUN_GO, "acceptance": ACCEPT, "run_commit": repo["measurement"],
+                                                  "claim_digest": S3.contract_claim_digest(RUN_GO), "result_commit": tip}
+    assert S3.contract_problems(approval, git, repo["measurement"], lambda files: list(SUITE_NAMES)) == []
+    assert RC.main(_rc_args(repo, repo["tmp"] / "c2"), **_rc_kw(repo)) == RC.EXIT_REFUSED   # 別の --out でも二度目はない
+    assert git.remote_refs(f"{S3.CLAIM_REF_PREFIX}/contract")[ref] == tip
+
+
+def test_a_failure_after_the_contract_claim_is_recorded_on_the_claim(repo, capsys) -> None:
+    def boom(root, paths, env, sealed):
+        raise RuntimeError("secret 0.5")
+    assert RC.main(_rc_args(repo, repo["tmp"] / "c1"), **_rc_kw(repo, runner=boom)) == RC.EXIT_INCOMPLETE
+    printed = capsys.readouterr()
+    assert "secret" not in printed.out + printed.err
+    git = S3.Git(repo["work"])
+    tip = git.remote_refs(f"{S3.CLAIM_REF_PREFIX}/contract")[RC.contract_ref(RUN_GO)]
+    result = json.loads(git.out_bytes("cat-file", "blob", f"{tip}:result.json"))
+    assert result["complete"] is False and result["problems"] == ["予期しない例外 RuntimeError"]
+    assert RC.main(_rc_args(repo, repo["tmp"] / "c2"), **_rc_kw(repo)) == RC.EXIT_REFUSED      # 走らせ直さない
+
+
+def test_an_unconfirmed_contract_result_is_not_success(repo, capsys) -> None:
+    class NoPush(G.Git):
+        def push_update(self, commit, ref, expected, timeout=60):
+            return False
+    git = NoPush(repo["work"])
+    assert RC.main(_rc_args(repo, repo["tmp"] / "c1"), **_rc_kw(repo, git=git)) == RC.EXIT_UNCONFIRMED
+    assert json.loads(capsys.readouterr().out.strip())["status"] == "unconfirmed"
+    assert RC.main(_rc_args(repo, repo["tmp"] / "c2"), **_rc_kw(repo)) == RC.EXIT_REFUSED      # 札は残る
+
+
+def test_the_suite_record_is_the_op1_group_one_record(repo, capsys) -> None:
+    def runner(root, paths, env, sealed):
+        assert paths == list(S3.CONTRACT_SUITE) and env == {}
+        return {"returncode": 0, "junit_problem": None, "results": [[n, "passed"] for n in SUITE_NAMES]}
+    kw = _rc_kw(repo, runner=runner, collector=lambda root, paths, env, sealed: list(SUITE_NAMES))
+    assert RC.main(_rc_args(repo, repo["tmp"] / "s", GO, "--suite"), **kw) == RC.EXIT_ALL_PASSED
+    record = json.loads((repo["tmp"] / "s" / "suite_record.json").read_text())
+    assert set(record) == S3.SUITE_KEYS and record["names_sha256"] == S3.names_digest(SUITE_NAMES)
+    assert record["counts"] == {"passed": 2, "failed": 0, "error": 0, "skipped": 0} and record["complete"]
+    assert G.Git(repo["work"]).remote_refs(f"{S3.CLAIM_REF_PREFIX}/contract") == \
+        {RC.contract_ref(SEED_GO): repo["contract"]["result_commit"]}          # --suite は札を作らない
+    capsys.readouterr()
 
 
 def test_every_mention_of_the_contract_range_is_a_known_path() -> None:
@@ -922,7 +1608,7 @@ def test_the_local_seed_check_reads_only_regular_files_in_the_declared_targets(t
     assert rec["unknown"] == [{"path": str(docs / "sub" / "b.json"), "numbers": [39203]}]
     assert rec["result"] == "unknown_found" and rec["stopped"] == []
     assert rec["counts"]["symlinks_skipped"] == 2 and rec["counts"]["binary_skipped"] == 1
-    assert rec["counts"]["excluded_dirs"] == 2
+    assert rec["counts"]["excluded_dirs"] == 2 and rec["counts"]["aliased"] == 0
     ok = SR.scan(39201, 39206, [docs], [run_dir], known + [{"path": str(docs / "sub" / "b.json"), "numbers": [39203],
                                                             "reason": "テスト"}])
     assert ok["result"] == "no_unknown"
@@ -933,13 +1619,38 @@ def test_the_local_seed_check_reads_only_regular_files_in_the_declared_targets(t
     assert SR.scan(39201, 39206, [docs], [run_dir], [])["result"] == "stopped"     # 判断できないものがあれば止める
 
 
+def test_the_local_seed_check_stops_at_ancestor_symlinks_aliases_and_targets_outside_the_allowed_roots(tmp_path) -> None:
+    real, sealed_run, docs = tmp_path / "real", tmp_path / "run" / "out" / "sealed2", tmp_path / "docs"
+    for d in (real / "inner", sealed_run, docs):
+        d.mkdir(parents=True)
+    (real / "inner" / "x.md").write_text("39201\n")
+    (sealed_run / "record.json").write_text("39202\n")
+    (tmp_path / "alias").symlink_to(real)                             # 祖先が symlink の対象
+    rec = SR.scan(39201, 39206, [tmp_path / "alias" / "inner"], [], [], [tmp_path])
+    assert rec["result"] == "stopped" and rec["counts"]["files_read"] == 0
+    rec = SR.scan(39201, 39206, [real], [], [], [docs])               # 許した根の外
+    assert rec["result"] == "stopped" and rec["counts"]["files_read"] == 0
+    (docs / "hard.json").hardlink_to(sealed_run / "record.json")       # 除外の実体へのハードリンク（別名）
+    (docs / "ok.md").write_text("39203\n")
+    rec = SR.scan(39201, 39206, [docs], [tmp_path / "run"], [], [docs])
+    assert rec["result"] == "stopped" and rec["counts"]["aliased"] == 1
+    assert {m["path"] for m in rec["matches"]} == {str(docs / "ok.md")}   # 別名の中身は読まない
+    rec = SR.scan(39201, 39206, [docs], [], [], [tmp_path / "alias"])  # 許した根そのものが symlink
+    assert rec["result"] == "stopped"
+
+
 def test_the_local_seed_check_cli_writes_the_record_once(tmp_path, capsys) -> None:
     (tmp_path / "d").mkdir()
     (tmp_path / "d" / "x.md").write_text("39001\n")
     record = tmp_path / "rec.json"
-    code = SR.main(["--first", "39001", "--last", "39200", "--target", str(tmp_path / "d"), "--record", str(record)])
+    args = ["--first", "39001", "--last", "39200", "--allowed-root", str(tmp_path / "d"), "--target", str(tmp_path / "d"),
+            "--record", str(record)]
+    code = SR.main(args)
     assert code == 1 and json.loads(record.read_text())["unknown"][0]["numbers"] == [39001]
     out = json.loads(capsys.readouterr().out)
     assert set(out) == {"result", "counts", "unknown_paths"}
     with pytest.raises(FileExistsError):
-        SR.main(["--first", "39001", "--last", "39200", "--target", str(tmp_path / "d"), "--record", str(record)])
+        SR.main(args)
+    with pytest.raises(SystemExit):
+        SR.main(["--first", "39001", "--last", "39200", "--target", str(tmp_path / "d"), "--record",
+                 str(tmp_path / "r2.json")])                          # 許した根なしでは走らない

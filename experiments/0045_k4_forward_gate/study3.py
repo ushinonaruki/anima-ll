@@ -11,13 +11,21 @@
 - 一度だけ：最初の seed（解析では最初の記録）の前に、正本に共有の札
   refs/heads/claims/0045-k4-study3/<段>/<事前登録の SHA-256> を「ないときだけ」作る。札・結末が手元・main・正本のどこかに
   あれば、出力先・計算機・事前登録の版に依らずに走らない（その段と後の段のもの）
-- 段の順：smoke は容量の試験の完了、本番は容量の試験と smoke の完了（全確認 ok）、解析は本番の完了（全確認 ok）を、正本の札と
-  main の記録の両方から確かめる
-- 測定（容量・smoke・本番）：1 個体ずつ 29 系を走らせ、記録を gzip（無損失）で封印の場所に書き、書いたバイトを読み直して操作の
-  確認（OP2〜OP14。現象の量を計算しない盲検の形）を当て、記録を手放す。全個体の後に、記録の組の欠け・重複を確かめる
-- 解析：本番の封印の SHA-256 を正本の本番の結末と照らした後に、全 200 個体の確認（現象の量の照合を含む）を先に行い、すべて
-  通ったときだけ量・判定・記述を計算する（無効なら量を計算しない）
-- 公開：容量は資源の 4 つの量、smoke と本番は確認ごとの ok・fail、解析は確認の ok と結果。失敗は区分だけ。未確定は状態だけ
+- 前提：どの段も、関門の valid_pass（main の関門の 3 つの記録が事前登録の SHA-256 と同じで、正本の関門の札の先端が記録と同じ）を
+  札の前に確かめる
+- 段の順：smoke は容量の試験、本番は容量の試験と smoke、解析は本番が、それぞれ正本で完了し、外部の監督を含めて受理された
+  ことを確かめる（main の札・結末（final_check を除いたもの）・外部の受理の記録 study3-<段>-external-<SHA>.json、正本の札の
+  先端・木・中身、承認の記録の prior_acceptance の審査の URL と外部の受理の記録の SHA-256。#226 と同じ形）
+- OP1：承認の記録の contract_tests を、決めた組（既存の契約テストと seed を使わないテストの組、③ の合成の seed の実行の正本の
+  札、#222 の 54 件の再利用の同一性）として照らす（STUDY3_TOOL.md §6）
+- 測定（容量・smoke・本番）：1 個体ずつ 29 系を走らせ、記録を gzip（無損失）で封印の場所に書き、書いたバイトを読み直して技術の
+  確認を当て、記録を手放す。現象の量を計算しない。全個体の後に、記録の組の欠け・重複を確かめる
+- 解析：本番の封印の SHA-256 を正本の本番の結末と照らした後に、(1) 全 200 個体の技術の確認、(2) すべて通れば OP13 の算術の
+  照合（非公開の中間だけ）、(3) すべて通れば量・判定・記述、の順に進む。二巡目・三巡目は、一巡目に読んだバイトの SHA-256 と
+  同じことを確かめてから使う。結果の本体は封印し、正本と公開の報告には結果の SHA-256 と状態だけを書く。結果の本体の公開は、
+  外部の受理が main に入った後の別の明示の処理（--publish）
+- 公開：容量は資源の 4 つの量、smoke と本番は確認ごとの ok・fail、解析は確認ごとの ok と結果の SHA-256。失敗は区分だけ。
+  未確定は状態だけ
 """
 
 import argparse
@@ -60,7 +68,7 @@ PREREG_ID = f"{PREREG_REL} v0.2"
 CHECKED_FILES = dict(G.CHECKED_FILES) | {"preregistration": (PREREG_REL, PREREG_SHA256)}
 TOOL_FILES = (f"{EXP_REL}/study3.py", f"{EXP_REL}/study3_measure.py", f"{EXP_REL}/study3_checks.py",
               f"{EXP_REL}/study3_analysis.py", f"{EXP_REL}/monitor_0045.py", f"{EXP_REL}/run_study3_contract.py",
-              f"{EXP_REL}/seed_recheck_0045.py",
+              f"{EXP_REL}/seed_recheck_0045.py", f"{EXP_REL}/run_contract_seeds.py",
               f"{EXP_REL}/gate.py", f"{EXP_REL}/k4.py", "experiments/0042_as2b_rule_weight_transplant/measure.py",
               "experiments/as2b_choice/as2b.py", "experiments/as1_closed_loop/as1.py")
 MONITOR_REL = f"{EXP_REL}/monitor_0045.py"
@@ -69,18 +77,38 @@ MEASURE_STEPS = ("capacity", "smoke", "main")
 PRIOR = {"capacity": (), "smoke": ("capacity",), "main": ("capacity", "smoke"), "analysis": ("main",)}
 WALL_KEY = {"capacity": "capacity_test", "smoke": "smoke", "main": "main_measurement", "analysis": "analysis"}
 CLAIM_REF_PREFIX = "refs/heads/claims/0045-k4-study3"
-CLAIM_REF_FORM = re.compile(rf"^{re.escape(CLAIM_REF_PREFIX)}/({'|'.join(STEPS)})/[0-9a-f]{{64}}$")
+CLAIM_REF_FORM = re.compile(rf"^{re.escape(CLAIM_REF_PREFIX)}/({'|'.join(STEPS)}|contract)/[0-9a-f]{{64}}$")
 EXPERIMENT = "0045_study3"
 CHECK_IDS = ("records",) + tuple(f"OP{i}" for i in range(1, 15))
 FAILURE_CATEGORIES = G.FAILURE_CATEGORIES
 RESOURCE_KEYS = ("peak_rss_bytes", "peak_rss_bytes_total", "wall_seconds", "sealed_bytes")
-CONTRACT_TEST_FILES = (
+CONTRACT_SUITE = (                                            # OP1 の組①：既存の契約テストと seed を使わないテスト
     "tests/integration/test_as1_contract.py", "tests/integration/test_as2b_contract.py",
     "tests/integration/test_as2b_rule_dependence_0039.py", "tests/integration/test_as2b_weight_extremes_0040.py",
     "tests/integration/test_as2b_rule_weight_direction_0041.py", "tests/integration/test_as2b_rule_weight_transplant_0042.py",
-    "tests/integration/test_k4_gate_0045.py", "tests/integration/test_k4_gate_0045_seeds.py",
-    "tests/integration/test_k4_study3_0045.py", "tests/integration/test_k4_study3_0045_seeds.py")
-CONTRACT_KEYS = {"measurement_commit", "commands", "exit_codes", "summaries", "test_files_sha256", "at"}
+    "tests/integration/test_k4_gate_0045.py", "tests/integration/test_k4_study3_0045.py")
+GATE_SEED_MODULE = "tests/integration/test_k4_gate_0045_seeds.py"        # OP1 の組③：#222 の 54 件（再利用）
+STUDY3_SEED_MODULE = "tests/integration/test_k4_study3_0045_seeds.py"    # OP1 の組②：③ の 53 件（別の GO）
+CONTRACT_TEST_FILES = CONTRACT_SUITE + (GATE_SEED_MODULE, STUDY3_SEED_MODULE)
+GATE_SEED_RUNNER = f"{EXP_REL}/run_contract_seeds.py"
+CONTRACT_KEYS = {"suite", "study3_seeds", "gate_seeds"}
+SUITE_KEYS = {"commit", "command", "test_files", "files_sha256", "names_sha256", "count", "counts", "pytest_exit",
+              "complete", "all_passed", "ran_at"}
+STUDY3_SEEDS_KEYS = {"go", "acceptance", "run_commit", "claim_digest", "result_commit"}
+GATE_SEEDS_KEYS = {"reuse_of", "acceptance", "run_commit", "names_sha256", "count"}
+GATE_SEEDS_REUSE_OF = "#222"
+CONTRACT_RESULT_KEYS = {"commit", "go", "command", "complete", "all_passed", "pytest_exit", "counts", "names_sha256",
+                        "tests", "names_outside_the_default", "problems", "identity_unchanged", "ran_at"}
+# #222 の 54 件の再利用：走らせた commit（c0f0a25）と測定の commit で同じでなければならないもの（54 件が確かめた K4 の runtime・
+# テストのモジュール・照合のファイル）。gate.py は #222 の後の静的審査で直して凍結したので、ここに入れず、受理した関門の実行の
+# 札（main の claim の tool_files。SHA-256 は事前登録に固定）と測定の commit の同一性で結ぶ
+GATE_SEEDS_SAME_FILES = (f"{EXP_REL}/k4.py", "experiments/as2b_choice/as2b.py", "experiments/as1_closed_loop/as1.py",
+                         GATE_SEED_MODULE)
+EXTERNAL_KEYS = {"prereg_sha256", "step", "outcome_class", "accepted", "tool_exit_code", "tool_status", "failure_category",
+                 "checks", "limits_within", "supervision", "external", "external_json_sha256", "local_records",
+                 "local_record_sha256", "canonical_claim_tip", "canonical_tip_tree", "sealed_sha256_recomputed_matches"}
+EXTERNAL_CHECKS = tuple(f"C{i}" for i in range(1, 9))
+EXTERNAL_LIMITS = ("per_process", "total", "wall", "disk", "monitor")
 SEED_RECHECK_SCOPES = G.SEED_RECHECK_SCOPES
 EXIT_DONE, EXIT_REFUSED, EXIT_INVALID, EXIT_FAILED, EXIT_UNCONFIRMED = G.EXIT_DONE, G.EXIT_REFUSED, G.EXIT_INVALID, \
     G.EXIT_FAILED, G.EXIT_UNCONFIRMED
@@ -191,7 +219,7 @@ def attempt_name(step: str, digest: str, status: str) -> str:
 
 def step_record_pattern(step: str) -> re.Pattern:
     """その段の札と結末の記録の名前（事前登録の SHA-256 に依らない）。"""
-    return re.compile(rf"^study3-{step}-(claim|attempt)-[0-9a-f]{{64}}")
+    return re.compile(rf"^study3-{step}-(claim|attempt|external|result)-[0-9a-f]{{64}}")
 
 
 ATTEMPT_STATUSES = ("completed", "invalid", "failed", "unconfirmed")
@@ -201,6 +229,14 @@ FINAL_CHECK_KEYS = set(RESOURCE_KEYS) | {"measured_at"}
 LOCAL_ONLY_KEYS = ("shared_attempt_commit", "final_check")
 
 
+def external_name(step: str, digest: str) -> str:
+    return f"study3-{step}-external-{digest}.json"
+
+
+def result_name(digest: str) -> str:
+    return f"study3-analysis-result-{digest}.json"
+
+
 def load_approval(git: Git, step: str, rev: str = "HEAD") -> tuple[dict, str]:
     raw = git.show(rev, f"{APPROVALS_REL}/study3_{step}.json")
     if raw is None:
@@ -208,36 +244,142 @@ def load_approval(git: Git, step: str, rev: str = "HEAD") -> tuple[dict, str]:
     return json.loads(raw.decode("utf-8")), hashlib.sha256(raw).hexdigest()
 
 
-def contract_problems(approval: dict, git: Git) -> list[str]:
-    """OP1：測定の commit で、決めた契約テスト（AS1・AS2b・0039〜0042・関門・③）がすべて通った記録が承認にあり、テストの
-    ファイルの SHA-256 が測定の commit のものと同じ（seed に触れる前に実行して記録する。結果の行は数だけ）。"""
+def fetch_claims(git: Git) -> None:
+    """正本の札（関門と ③）の commit を手元に取る（札の中身・親子・木を照らす前に）。"""
+    git.out("fetch", "--quiet", git.remote, "+refs/heads/claims/*:refs/remotes/claims-0045/*", timeout=300)
+
+
+def names_digest(names) -> str:
+    """テストの名前の集合の SHA-256（並べて改行で結んだ UTF-8）。"""
+    return hashlib.sha256("\n".join(sorted(names)).encode("utf-8")).hexdigest()
+
+
+def contract_claim_digest(go: str) -> str:
+    """合成の seed の契約テストの札の名：GO の URL の文字列の SHA-256（同じ GO は一度だけ）。"""
+    return hashlib.sha256(go.encode("utf-8")).hexdigest()
+
+
+def _sha_at(git: Git, commit: str, rel: str) -> str | None:
+    raw = git.show(commit, rel)
+    return None if raw is None else hashlib.sha256(raw).hexdigest()
+
+
+def _same_files(git: Git, a: str, b: str, files) -> bool:
+    return all(_sha_at(git, a, f) is not None and _sha_at(git, a, f) == _sha_at(git, b, f) for f in files)
+
+
+def _commit_ok(git: Git, commit, head: str) -> bool:
+    return isinstance(commit, str) and bool(re.fullmatch(r"[0-9a-f]{40}", commit)) and git.is_ancestor(commit, head)
+
+
+def _blob_json(git: Git, commit: str, name: str):
+    res = git.run("cat-file", "blob", f"{commit}:{name}")
+    return None if res.returncode != 0 else json.loads(res.stdout)
+
+
+def _parents(git: Git, commit: str) -> list[str]:
+    return git.out("rev-list", "--parents", "-n", "1", commit).split()[1:]
+
+
+def contract_problems(approval: dict, git: Git, head: str, collect: Callable[[list[str]], list[str] | None]) -> list[str]:
+    """OP1：承認の記録の contract_tests を、決めた三つの組として照らす（#228 の審査 6331820300 の B）。
+
+    ① suite（既存の AS1・AS2b・0039〜0042 の契約テストと、関門と ③ の seed を使わないテスト）：run_study3_contract.py --suite の
+       記録そのもの。測定の commit で走り、ファイルの組と SHA-256、集めた名前（いまこの作業木で集め直した名前と同じ SHA-256・数）、
+       全件 passed（failed・skipped・error なし）、終了の値 0、完全
+    ② study3_seeds（③ の合成の seed 53 件）：別の GO の URL と結果の受理の審査の URL、正本の契約の札（GO の URL の SHA-256）の
+       先端が記録の結果の commit で、その結果が完全・全件 passed・既定の名前、札の commit が走らせた commit から出て、走らせた
+       commit と測定の commit で ③ の道具と seed のテストのファイルが同じ
+    ③ gate_seeds（#222 の 54 件）：走らせ直さず、受理の審査の URL と走らせた commit を示し、54 件が確かめた K4 の runtime・
+       seed のテスト・照合のファイルが測定の commit と同じこと（GATE_SEEDS_SAME_FILES）と、測定の commit の関門の道具が、受理
+       した関門の実行の札の道具と同じことで再利用する（既定の名前・数）
+    """
     rec = approval.get("contract_tests")
     if not isinstance(rec, dict) or set(rec) != CONTRACT_KEYS:
-        return ["contract_tests（OP1）の欄"]
+        return ["contract_tests（OP1）の組"]
     problems = []
     commit = approval.get("measurement_commit")
-    if rec["measurement_commit"] != commit:
-        problems.append("契約テストを走らせた commit が測定の commit と違う")
-    codes, summaries = rec["exit_codes"], rec["summaries"]
-    if not isinstance(codes, list) or not codes or any(c != 0 for c in codes):
-        problems.append("契約テストの終了の値が、すべて 0 ではない")
-    if not isinstance(summaries, list) or len(summaries) != len(codes or []) or any(
-            not isinstance(s, str) or " passed" not in s or any(w in s for w in (" failed", " error", " skipped"))
-            for s in summaries):
-        problems.append("契約テストの結果の行が、すべて通ったことを示していない")
-    files = rec["test_files_sha256"]
-    if not isinstance(files, dict) or set(files) != set(CONTRACT_TEST_FILES):
-        problems.append("契約テストのファイルの組が違う")
-    elif isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{40}", commit):
-        for f, sha in files.items():
-            if sha != hashlib.sha256(git.show(commit, f) or b"").hexdigest():
-                problems.append(f"{f} の SHA-256 が、測定の commit のものと違う")
+    suite, s3, gs = rec["suite"], rec["study3_seeds"], rec["gate_seeds"]
+    try:
+        # ① suite
+        if not isinstance(suite, dict) or set(suite) != SUITE_KEYS:
+            problems.append("OP1 suite の欄")
+        else:
+            names = collect(list(CONTRACT_SUITE))
+            n = suite["count"]
+            if suite["commit"] != commit:
+                problems.append("OP1 suite を走らせた commit が測定の commit と違う")
+            if suite["command"] != _load("run_study3_contract_for_suite", HERE / "run_study3_contract.py").command_form(
+                    list(CONTRACT_SUITE), seeds=False):
+                problems.append("OP1 suite の命令が、決めた命令と違う")
+            if suite["test_files"] != list(CONTRACT_SUITE):
+                problems.append("OP1 suite のテストのファイルの組が違う")
+            if not isinstance(commit, str) or suite["files_sha256"] != {f: _sha_at(git, commit, f) for f in CONTRACT_SUITE}:
+                problems.append("OP1 suite のファイルの SHA-256 が測定の commit のものと違う")
+            if names is None or suite["names_sha256"] != names_digest(names) or n != len(names):
+                problems.append("OP1 suite の名前・数が、いまの作業木で集め直した名前と違う")
+            if suite["counts"] != {"passed": n, "failed": 0, "skipped": 0, "error": 0} or suite["pytest_exit"] != 0 \
+                    or suite["complete"] is not True or suite["all_passed"] is not True or not isinstance(n, int) or n < 1:
+                problems.append("OP1 suite が、全件 passed・終了の値 0・完全ではない")
+        # ② study3_seeds
+        if not isinstance(s3, dict) or set(s3) != STUDY3_SEEDS_KEYS:
+            problems.append("OP1 study3_seeds の欄")
+        else:
+            rc = _load("run_study3_contract_for_op1", HERE / "run_study3_contract.py")
+            if not (G.GO_URL.match(str(s3["go"])) and G.GO_URL.match(str(s3["acceptance"]))):
+                problems.append("OP1 study3_seeds の GO・受理の審査の URL の形")
+            if s3["claim_digest"] != contract_claim_digest(str(s3["go"])):
+                problems.append("OP1 study3_seeds の札の名が GO と結び付いていない")
+            run_commit = s3["run_commit"]
+            tip = git.remote_refs(f"{CLAIM_REF_PREFIX}/contract").get(f"{CLAIM_REF_PREFIX}/contract/{s3['claim_digest']}")
+            if not _commit_ok(git, run_commit, head):
+                problems.append("OP1 study3_seeds を走らせた commit が main の祖先でない")
+            elif not _same_files(git, run_commit, str(commit), (*TOOL_FILES, STUDY3_SEED_MODULE)):
+                problems.append("OP1 study3_seeds を走らせた commit と測定の commit で、③ の道具か seed のテストが違う")
+            if tip is None or tip != s3["result_commit"]:
+                problems.append("OP1 study3_seeds の正本の契約の札の先端が、記録の結果の commit と違う")
+            else:
+                claim_c = _parents(git, tip)
+                claim = _blob_json(git, claim_c[0], "claim.json") if len(claim_c) == 1 else None
+                result = _blob_json(git, tip, "result.json")
+                if not (len(claim_c) == 1 and _parents(git, claim_c[0]) == [run_commit] and isinstance(claim, dict)
+                        and claim.get("go") == s3["go"] and claim.get("commit") == run_commit):
+                    problems.append("OP1 study3_seeds の正本の札の中身・親子")
+                want = {"passed": rc.EXPECTED_COUNT, "failed": 0, "skipped": 0, "error": 0}
+                if not (isinstance(result, dict) and set(result) == CONTRACT_RESULT_KEYS and result["commit"] == run_commit
+                        and result["command"] == rc.command_form([STUDY3_SEED_MODULE], seeds=True)
+                        and result["go"] == s3["go"] and result["complete"] is True and result["all_passed"] is True
+                        and result["pytest_exit"] == 0 and result["counts"] == want
+                        and result["names_sha256"] == names_digest(rc.EXPECTED_NAMES)
+                        and result["names_outside_the_default"] == 0 and result["identity_unchanged"] is True):
+                    problems.append("OP1 study3_seeds の正本の結果が、完全・全件 passed・既定の名前ではない")
+        # ③ gate_seeds
+        if not isinstance(gs, dict) or set(gs) != GATE_SEEDS_KEYS:
+            problems.append("OP1 gate_seeds の欄")
+        else:
+            rg = _load("run_contract_seeds_for_op1", HERE / "run_contract_seeds.py")
+            if gs["reuse_of"] != GATE_SEEDS_REUSE_OF or not G.GO_URL.match(str(gs["acceptance"])):
+                problems.append("OP1 gate_seeds の再利用の元・受理の審査の URL")
+            if gs["names_sha256"] != names_digest(rg.EXPECTED_NAMES) or gs["count"] != len(rg.EXPECTED_NAMES):
+                problems.append("OP1 gate_seeds の名前・数が既定の 54 件と違う")
+            if not _commit_ok(git, gs["run_commit"], head):
+                problems.append("OP1 gate_seeds を走らせた commit が main の祖先でない")
+            elif not _same_files(git, gs["run_commit"], str(commit),
+                                 (*GATE_SEEDS_SAME_FILES, *(r for r, _d in G.CHECKED_FILES.values()))):
+                problems.append("OP1 gate_seeds を走らせた commit と測定の commit で、K4 の runtime・seed のテスト・宣言が違う")
+            gate_claim = git.show("HEAD", f"{ATTEMPTS_REL}/{G.claim_name('gate', G.CHECKED_FILES['declaration'][1])}")
+            if gate_claim is None or json.loads(gate_claim).get("tool_files") != \
+                    {rel: _sha_at(git, str(commit), rel) for rel in G.TOOL_FILES}:
+                problems.append("OP1 gate_seeds：測定の commit の関門の道具が、受理した関門の実行の札の道具と違う")
+    except (KeyError, TypeError, ValueError, AttributeError, AttemptRefused):
+        problems.append("OP1 の記録の形")
     return problems
 
 
 def check_approval(approval: dict, *, step: str, digest: str, files: dict[str, str], tools: dict[str, str],
-                   environment: dict[str, str], seeds: range, git: Git, head: str) -> list[str]:
-    """承認の記録を照合し、合わない欄の名前を返す（関門の check_approval の形に、事前登録・monitor・OP1 を足したもの）。"""
+                   environment: dict[str, str], seeds: range, git: Git, head: str,
+                   collect: Callable[[list[str]], list[str] | None]) -> list[str]:
+    """承認の記録を照合し、合わない欄の名前を返す（関門の check_approval の形に、事前登録・monitor・OP1・先行段の受理を足した）。"""
     problems = []
     if approval.get("step") != step:
         problems.append("step")
@@ -257,8 +399,7 @@ def check_approval(approval: dict, *, step: str, digest: str, files: dict[str, s
     else:
         if any(not G.RECORD_PATH.match(p) for p in git.changed_paths(commit, head)):
             problems.append("measurement_commit から HEAD までに、記録のほかの変更がある")
-        at_commit = {rel: hashlib.sha256(git.show(commit, rel) or b"").hexdigest() for rel in TOOL_FILES}
-        if at_commit != tools:
+        if {rel: _sha_at(git, commit, rel) for rel in TOOL_FILES} != tools:
             problems.append("measurement_commit の道具のファイル")
     if approval.get("environment") != environment or environment.get("system") != "Linux":
         problems.append("environment")
@@ -272,40 +413,75 @@ def check_approval(approval: dict, *, step: str, digest: str, files: dict[str, s
                 or not recheck.get("checked_at_commit") or any(not str(scopes.get(s, "")).strip()
                                                                for s in SEED_RECHECK_SCOPES)):
             problems.append("seed_recheck")
-    problems += contract_problems(approval, git)
+    acc = approval.get("prior_acceptance")
+    if not isinstance(acc, dict) or set(acc) != set(PRIOR[step]) or any(
+            not isinstance(v, dict) or set(v) != {"review", "external_sha256"} or not G.GO_URL.match(str(v["review"]))
+            for v in acc.values()):
+        problems.append("prior_acceptance（前の段の結果の独立の受理の審査と外部の受理の記録）")
+    problems += contract_problems(approval, git, head, collect)
     return problems
 
 
-def _resources_ok(public: dict, limits: "G.Limits") -> bool:
-    return (G._finite_in(public.get("peak_rss_bytes"), limits.rss_per_process)
-            and G._finite_in(public.get("peak_rss_bytes_total"), limits.rss_total)
-            and public["peak_rss_bytes"] <= public["peak_rss_bytes_total"]
-            and G._finite_in(public.get("wall_seconds"), limits.wall_seconds)
-            and G._finite_in(public.get("sealed_bytes"), limits.disk_bytes))
+MAIN_RECORD_KEYS = ATTEMPT_RECORD_KEYS - {"final_check"}        # main に置く結末の記録（final_check は手元だけ。#226 と同じ）
 
 
-def _public_ok(prior: str, public: dict, digest: str, limits: "G.Limits") -> bool:
-    base = public.get("prereg_sha256") == digest and public.get("step") == prior and public.get("status") == "completed"
-    if prior == "capacity":
-        return base and set(public) == {"prereg_sha256", "step", "status", *RESOURCE_KEYS} and _resources_ok(public, limits)
-    return base and set(public) == {"prereg_sha256", "step", "status", "checks"} and \
-        public["checks"] == {c: "ok" for c in CHECK_IDS}
+def external_problems(ext, *, step: str, digest: str, claim_bytes: bytes, record: dict, tip: str | None) -> list[str]:
+    """main の外部の受理の記録が、受理した完了（accepted_completed）で、手元の札・正本の札の先端と結び付くこと。"""
+    if not isinstance(ext, dict) or set(ext) != EXTERNAL_KEYS:
+        return [f"{step} の外部の受理の記録の欄"]
+    problems = []
+    names = sorted([claim_name(step, digest), attempt_name(step, digest, "completed")])
+    if not (ext["prereg_sha256"] == digest and ext["step"] == step and ext["outcome_class"] == "accepted_completed"
+            and ext["accepted"] is True and ext["tool_exit_code"] == EXIT_DONE and ext["tool_status"] == "completed"
+            and ext["failure_category"] is None):
+        problems.append(f"{step} の外部の受理が、受理した完了ではない")
+    if not (isinstance(ext["checks"], dict) and set(ext["checks"]) == set(EXTERNAL_CHECKS)
+            and all(v is True for v in ext["checks"].values())
+            and isinstance(ext["limits_within"], dict) and set(ext["limits_within"]) == set(EXTERNAL_LIMITS)
+            and all(v is True for v in ext["limits_within"].values())
+            and isinstance(ext["supervision"], dict) and ext["supervision"]
+            and all(v is True for v in ext["supervision"].values())
+            and ext["sealed_sha256_recomputed_matches"] is True):
+        problems.append(f"{step} の外部の受理の確認・上限・監督の真偽が、すべて真ではない")
+    if not (ext["local_records"] == names and isinstance(ext["local_record_sha256"], dict)
+            and set(ext["local_record_sha256"]) == set(names)
+            and ext["local_record_sha256"][claim_name(step, digest)] == hashlib.sha256(claim_bytes).hexdigest()):
+        problems.append(f"{step} の外部の受理の手元の記録の名前・札の SHA-256")
+    if tip is None or ext["canonical_claim_tip"] != tip or tip != record.get("shared_attempt_commit") \
+            or ext["canonical_tip_tree"] != ["attempt.completed.json", "claim.json"]:
+        problems.append(f"{step} の外部の受理の正本の札の先端・木")
+    if not (isinstance(ext["external_json_sha256"], str) and re.fullmatch(r"[0-9a-f]{64}", ext["external_json_sha256"])):
+        problems.append(f"{step} の外部の受理の external.json の SHA-256")
+    return problems
 
 
 def verify_prior(git: Git, digest: str, prior: str, approval: dict, fixed: dict) -> tuple[list[str], dict | None]:
-    """前の段が正本で完了したことを確かめる（関門の verify_capacity_record を ③ の段に一般化。ファイルの有無だけで通さない）。
+    """前の段の完了と外部の受理（verify_completed）に、この段の承認の記録の prior_acceptance（前の段の結果の独立の受理の審査の
+    URL と、main の外部の受理の記録の SHA-256）を結ぶ。"""
+    problems, record, raw_ext = verify_completed(git, digest, prior, approval, fixed)
+    acc = (approval.get("prior_acceptance") or {}).get(prior) or {}
+    if raw_ext is None or acc.get("external_sha256") != hashlib.sha256(raw_ext).hexdigest():
+        problems.append(f"{prior} の外部の受理の記録の SHA-256 が、承認の記録の prior_acceptance と違う")
+    return problems, record
 
-    main の結末と札の記録、正本の札の先端、札と結末の commit の親子・木・中身、札の中身（段・状態・事前登録・承認の SHA-256・GO・
-    測定の commit・環境・ファイル・道具）、公開の報告（容量は資源が上限の中、smoke と本番は全確認 ok）、push の後の最終の確かめ。
+
+def verify_completed(git: Git, digest: str, prior: str, approval: dict,
+                     fixed: dict) -> tuple[list[str], dict | None, bytes | None]:
+    """段が正本で完了し、外部の監督を含めて受理されたことを確かめる（#226 の形。ファイルの有無だけで通さない）。
+
+    main の札（バイト）・結末（final_check を除いた形）・外部の受理の記録、承認の記録の prior_acceptance（受理の審査の URL と外部の
+    受理の記録の SHA-256）、正本の札の先端・親子・木・中身、札の中身（段・状態・事前登録・承認・GO・測定の commit・環境・ファイル・
+    道具）、公開の報告（容量は資源が固定の上限の中の形、smoke と本番は全確認 ok）。資源の生の値（final_check）は main に置かず、
+    外部の受理の上限の真偽と、手元の原本の SHA-256 で結ぶ。
     """
     problems = []
     limits = limits_for(prior, fixed)
     try:
         prior_approval, prior_sha = load_approval(git, prior)
     except AttemptRefused:
-        return [f"{prior} の承認の記録がない"], None
+        return [f"{prior} の承認の記録がない"], None, None
     for key in ("measurement_commit", "environment", "prereg_id", "prereg_sha256", "checked_files", "tool_files",
-                "monitor_sha256"):
+                "monitor_sha256", "contract_tests"):
         if prior_approval.get(key) != approval.get(key):
             problems.append(f"{prior} とこの段の承認の {key} が違う")
     if any(git.show("HEAD", f"{ATTEMPTS_REL}/{attempt_name(prior, digest, s)}") is not None
@@ -313,23 +489,21 @@ def verify_prior(git: Git, digest: str, prior: str, approval: dict, fixed: dict)
         problems.append(f"{prior} に完了のほかの結末がある")
     raw = git.show("HEAD", f"{ATTEMPTS_REL}/{attempt_name(prior, digest, 'completed')}")
     raw_claim = git.show("HEAD", f"{ATTEMPTS_REL}/{claim_name(prior, digest)}")
-    if raw is None or raw_claim is None:
-        return problems + [f"{prior} の完了の記録か札の記録が HEAD にない"], None
+    raw_ext = git.show("HEAD", f"{ATTEMPTS_REL}/{external_name(prior, digest)}")
+    if raw is None or raw_claim is None or raw_ext is None:
+        return problems + [f"{prior} の完了の記録・札の記録・外部の受理の記録が HEAD にそろっていない"], None, raw_ext
     record = None
     try:
         record = json.loads(raw.decode("utf-8"))
         local_claim = json.loads(raw_claim.decode("utf-8"))
+        ext = json.loads(raw_ext.decode("utf-8"))
         public = record["public"]
         shared, claim_commit = record["shared_attempt_commit"], local_claim["shared_claim_commit"]
-        if not (set(record) == ATTEMPT_RECORD_KEYS and record["step"] == prior and record["status"] == "completed"
+        if not (set(record) == MAIN_RECORD_KEYS and record["step"] == prior and record["status"] == "completed"
                 and record["prereg_sha256"] == digest and record["prereg_id"] == PREREG_ID
                 and isinstance(record["sealed_sha256"], str) and re.fullmatch(r"[0-9a-f]{64}", record["sealed_sha256"])
                 and _public_ok(prior, public, digest, limits)):
-            problems.append(f"{prior} の完了の記録の中身")
-        final = record["final_check"]
-        if not (isinstance(final, dict) and set(final) == FINAL_CHECK_KEYS and final["measured_at"] == "after_push"
-                and _resources_ok(final, limits)):
-            problems.append(f"{prior} の push の後の最終の確かめ（技術記録）")
+            problems.append(f"{prior} の main の完了の記録の中身（final_check を除いた形）")
         claim_payload = {k: v for k, v in local_claim.items() if k != "shared_claim_commit"}
         want_claim = {"prereg_id": PREREG_ID, "prereg_sha256": digest, "step": prior, "status": "started",
                       "measurement_commit": approval.get("measurement_commit"), "approval_sha256": prior_sha,
@@ -342,28 +516,84 @@ def verify_prior(git: Git, digest: str, prior: str, approval: dict, fixed: dict)
         if approval_then is None or hashlib.sha256(approval_then).hexdigest() != prior_sha:
             problems.append(f"{prior} を走らせた時の承認の記録が、今の承認の記録と違う")
         tip = git.remote_refs(CLAIM_REF_PREFIX).get(claim_ref(prior, digest))
+        problems += external_problems(ext, step=prior, digest=digest, claim_bytes=raw_claim, record=record, tip=tip)
         if tip != shared:
             problems.append(f"{prior} の正本の札の先端が、記録の結末と違う")
         else:
-            parents = git.out("rev-list", "--parents", "-n", "1", shared).split()[1:]
-            claim_parents = git.out("rev-list", "--parents", "-n", "1", claim_commit).split()[1:]
-            if parents != [claim_commit] or claim_parents != [str(claim_payload.get("head"))]:
+            if _parents(git, shared) != [claim_commit] or _parents(git, claim_commit) != [str(claim_payload.get("head"))]:
                 problems.append(f"{prior} の札と結末の commit の親子")
             if git.out("ls-tree", "--name-only", shared).split() != ["attempt.completed.json", "claim.json"] or \
                     git.out("ls-tree", "--name-only", claim_commit).split() != ["claim.json"]:
                 problems.append(f"{prior} の札と結末の commit の木")
-            blob = git.run("cat-file", "blob", f"{shared}:attempt.completed.json")
+            blob = _blob_json(git, shared, "attempt.completed.json")
             claim_then = git.run("cat-file", "blob", f"{claim_commit}:claim.json")
             claim_now = git.run("cat-file", "blob", f"{shared}:claim.json")
-            if blob.returncode != 0 or json.loads(blob.stdout) != {k: v for k, v in record.items()
-                                                                     if k not in LOCAL_ONLY_KEYS}:
+            if blob != {k: v for k, v in record.items() if k != "shared_attempt_commit"}:
                 problems.append(f"{prior} の正本の結末の中身")
             if claim_then.returncode != 0 or claim_now.stdout != claim_then.stdout or \
                     json.loads(claim_then.stdout) != claim_payload:
                 problems.append(f"{prior} の正本の札の中身")
     except (KeyError, TypeError, ValueError, AttributeError, AttemptRefused):
         problems.append(f"{prior} の完了の記録の形")
-    return problems, record
+    return problems, record, raw_ext
+
+
+def verify_gate_pass(git: Git, prereg: dict) -> list[str]:
+    """③ の前提：関門が有効に通過したこと（#226 の valid_pass）を、main の関門の 3 つの記録の SHA-256（事前登録に固定）、公開の
+    報告、外部の受理、正本の関門の札の先端と結末の中身から、札の前に確かめる（事前登録の参照だけで済ませない）。"""
+    pre = prereg["precondition_gate"]
+    decl = G.CHECKED_FILES["declaration"][1]
+    names = {"claim": G.claim_name("gate", decl), "attempt_completed_without_final_check":
+             G.attempt_name("gate", decl, "completed"), "gate_external": f"gate-external-{decl}.json"}
+    problems = []
+    raws = {k: git.show("HEAD", f"{ATTEMPTS_REL}/{n}") for k, n in names.items()}
+    if any(v is None for v in raws.values()):
+        return ["関門の記録が main にそろっていない"]
+    if {k: hashlib.sha256(v).hexdigest() for k, v in raws.items()} != pre["records_on_main_sha256"]:
+        problems.append("main の関門の記録の SHA-256 が、事前登録に固定した値と違う")
+    try:
+        rec = json.loads(raws["attempt_completed_without_final_check"])
+        ext = json.loads(raws["gate_external"])
+        pub, want = rec["public"], pre["public_report"]
+        if not (rec["status"] == "completed" and pub["pass"] is True and pub["pass"] == want["pass"]
+                and pub["feasible_individuals"] == want["feasible_individuals"]
+                and pub["short_counts"] == want["short_counts"]):
+            problems.append("関門の公開の報告が、事前登録の前提（valid_pass）と違う")
+        if not (ext["outcome_class"] == "accepted_completed" and ext["accepted"] is True):
+            problems.append("関門の外部の受理が、受理した完了ではない")
+        tip = git.remote_refs(G.CLAIM_REF_PREFIX).get(G.claim_ref("gate", decl))
+        if tip is None or tip != rec["shared_attempt_commit"] or tip != pre["canonical_claim_tip"] \
+                or ext["canonical_claim_tip"] != tip:
+            problems.append("正本の関門の札の先端が、記録・事前登録と違う")
+        elif _blob_json(git, tip, "attempt.completed.json") != {k: v for k, v in rec.items()
+                                                                if k != "shared_attempt_commit"}:
+            problems.append("正本の関門の結末の中身が、main の記録と違う")
+    except (KeyError, TypeError, ValueError, AttributeError, AttemptRefused):
+        problems.append("関門の記録の形")
+    return problems
+
+
+def _resources_ok(public: dict, limits: "G.Limits") -> bool:
+    return (G._finite_in(public.get("peak_rss_bytes"), limits.rss_per_process)
+            and G._finite_in(public.get("peak_rss_bytes_total"), limits.rss_total)
+            and public["peak_rss_bytes"] <= public["peak_rss_bytes_total"]
+            and G._finite_in(public.get("wall_seconds"), limits.wall_seconds)
+            and G._finite_in(public.get("sealed_bytes"), limits.disk_bytes))
+
+
+def _public_ok(prior: str, public: dict, digest: str, limits: "G.Limits") -> bool:
+    """前の段の公開の報告の形（容量は固定の上限の中の資源の 4 つの量。新しい数の基準を置かない。smoke と本番は全確認 ok）。"""
+    base = public.get("prereg_sha256") == digest and public.get("step") == prior and public.get("status") == "completed"
+    if prior == "capacity":
+        return base and set(public) == {"prereg_sha256", "step", "status", *RESOURCE_KEYS} and _resources_ok(public, limits)
+    if prior in ("smoke", "main"):
+        return base and set(public) == {"prereg_sha256", "step", "status", "checks"} and \
+            public["checks"] == {c: "ok" for c in CHECK_IDS}
+    if prior == "analysis":
+        return base and set(public) == {"prereg_sha256", "step", "status", "checks", "result_sha256"} and \
+            public["checks"] == {c: "ok" for c in CHECK_IDS} and isinstance(public["result_sha256"], str) and \
+            bool(re.fullmatch(r"[0-9a-f]{64}", public["result_sha256"]))
+    return False
 
 
 # ---- worker（fork した子のプロセス） -------------------------------------------------------------------------------
@@ -418,7 +648,8 @@ def measure_worker(step: str, decl: dict, fixed: dict, seeds, sealed, ctx: "Cont
         failed["OP2"].append("Core（anima_ll）がこの作業木の src から読まれていない")
     plan = tools.measure.plan_from(decl, fixed)
     exp = tools.checks.make_expected(plan, step, seeds, forbidden_for(step, fixed), PREREG_SHA256,
-                                     checked_hashes(ctx.checked_files), full=False)
+                                     checked_hashes(ctx.checked_files), prep_meta["tool_files"],
+                                     prep_meta["measurement_commit"])
     for seed in seeds:
         raw = ctx.measure(tools, seed, plan)
         blob = record_bytes(_record_meta(step, seed, prep_meta), raw)
@@ -437,8 +668,19 @@ def measure_worker(step: str, decl: dict, fixed: dict, seeds, sealed, ctx: "Cont
     _finish_worker(sealed, failed)
 
 
+class InputChanged(Exception):
+    """解析の二巡目・三巡目に読み直した記録のバイトが、一巡目と違う。"""
+
+
 def analysis_worker(step: str, decl: dict, fixed: dict, seeds, sealed, ctx: "Context", prep_meta: dict) -> None:
-    """解析の段：本番の記録の全個体に確認（現象の量の照合を含む）を先に当て、すべて通ったときだけ量・判定・記述を計算する。"""
+    """解析の段（#228 の審査 6331820300 の A の順）：
+
+    1. 全 200 個体の技術の確認（記録の形・meta・OP2〜OP12・OP13 の数え直し・OP14）と、記録の組・本番の封印の SHA-256・道具の
+       同一性。現象の量の関数を一切呼ばない。一つでも合わなければ無効で、ここで終える
+    2. すべて通ったときだけ、OP13 の算術の照合（非公開の中間だけ。値を残さない）。一つでも合わなければ無効で、ここで終える
+    3. すべて通ったときだけ、量・判定・記述を計算し、結果の本体を封印に書く（公開しない。公開の報告には SHA-256 だけ）
+    二巡目・三巡目は、一巡目に読んだバイトの SHA-256 と同じことを確かめてから使う（違えば無効。量を残さない）。
+    """
     tools = ctx.load_tools(ctx.root)
     source = Path(prep_meta["analysis_input"])
     failed: dict[str, list[str]] = defaultdict(list)
@@ -446,15 +688,32 @@ def analysis_worker(step: str, decl: dict, fixed: dict, seeds, sealed, ctx: "Con
         failed["OP2"].append("Core（anima_ll）がこの作業木の src から読まれていない")
     plan = tools.measure.plan_from(decl, fixed)
     exp = tools.checks.make_expected(plan, "main", seeds, forbidden_for("main", fixed), PREREG_SHA256,
-                                     checked_hashes(ctx.checked_files), full=True)
+                                     checked_hashes(ctx.checked_files), prep_meta["tool_files"],
+                                     prep_meta["measurement_commit"])
+    first_sha: dict[int, str] = {}
 
     def read(seed: int) -> dict:
         path = source / individual_name(seed)
         if path.is_symlink() or not path.is_file():
             raise ValueError("本番の個体の記録が通常のファイルではない")
-        return read_record(path.read_bytes())
+        blob = path.read_bytes()
+        sha = hashlib.sha256(blob).hexdigest()
+        if seed in first_sha and first_sha[seed] != sha:
+            raise InputChanged(f"{seed}")
+        first_sha.setdefault(seed, sha)
+        return read_record(blob)
 
-    for seed in seeds:                                     # 一巡目：確認だけ（量を計算しない）
+    def sealed_and_identity_ok() -> bool:
+        ok = True
+        if G.Sealed(source, 0).digest() != prep_meta["main_sealed_sha256"]:
+            failed["records"].append("本番の封印の SHA-256 が、正本の本番の結末と違う（読んでいる間に変わった）")
+            ok = False
+        if current_identity(ctx.root, ctx.checked_files) != prep_meta["identity"]:
+            failed["OP2"].append("走らせている間に、照合したファイル・道具・環境・src が変わった")
+            ok = False
+        return ok
+
+    for seed in seeds:                                     # 一巡目：技術の確認だけ（量の関数を呼ばない）
         try:
             data = read(seed)
         except (OSError, ValueError, EOFError):
@@ -466,19 +725,32 @@ def analysis_worker(step: str, decl: dict, fixed: dict, seeds, sealed, ctx: "Con
     names = sorted(p.name for p in source.iterdir() if p.name.startswith("individual_"))
     if names != sorted(individual_name(s) for s in seeds):
         failed["records"].append("本番の個体の記録の組が、本番の seed とちょうど同じではない")
-    if G.Sealed(source, 0).digest() != prep_meta["main_sealed_sha256"]:
-        failed["records"].append("本番の封印の SHA-256 が、正本の本番の結末と違う（読んでいる間に変わった）")
-    if current_identity(ctx.root, ctx.checked_files) != prep_meta["identity"]:
-        failed["OP2"].append("走らせている間に、照合したファイル・道具・環境・src が変わった")
-    if any(failed.values()):
-        _finish_worker(sealed, failed)                    # 無効：量を計算しない
+    if not sealed_and_identity_ok() or any(failed.values()):
+        _finish_worker(sealed, failed, {"stage": "technical"})          # 無効：量を計算しない
         return
-    individuals = {}
-    for seed in seeds:                                     # 二巡目：全個体の確認が通った後にだけ量を計算する
-        individuals[seed] = tools.analysis.individual(read(seed)["run"])
+    try:
+        for seed in seeds:                                 # 二巡目：OP13 の算術の照合（非公開の中間だけ）
+            why = tools.checks.arithmetic_problems(read(seed)["run"], exp)
+            if why:
+                failed["OP13"] += [f"{seed}：{w}" for w in why]
+    except (InputChanged, OSError, ValueError, EOFError):
+        failed["records"].append("二巡目に読み直した本番の記録が、一巡目と違うか読めない")
+    if not sealed_and_identity_ok() or any(failed.values()):
+        _finish_worker(sealed, failed, {"stage": "arithmetic"})         # 無効：部分の量を残さない
+        return
+    try:
+        individuals = {seed: tools.analysis.individual(read(seed)["run"]) for seed in seeds}   # 三巡目：量
+    except (InputChanged, OSError, ValueError, EOFError):
+        failed["records"].append("三巡目に読み直した本番の記録が、一巡目と違うか読めない")
+        _finish_worker(sealed, failed, {"stage": "quantities"})
+        return
+    if not sealed_and_identity_ok():
+        _finish_worker(sealed, failed, {"stage": "quantities"})
+        return
     result = tools.analysis.aggregate(individuals, tools.analysis.load_prereg())
+    del individuals
     sealed.write("analysis_result.json", result)
-    _finish_worker(sealed, failed, {"result_sha256": sealed.written["analysis_result.json"]})
+    _finish_worker(sealed, failed, {"stage": "done", "result_sha256": sealed.written["analysis_result.json"]})
 
 
 WORKERS = {"capacity": measure_worker, "smoke": measure_worker, "main": measure_worker, "analysis": analysis_worker}
@@ -586,6 +858,19 @@ def run_worker_monitored(step, decl, fixed, seeds, sealed, ctx: "Context", prep_
 
 # ---- 走らせる段（supervisor） -----------------------------------------------------------------------------------
 
+def collect_suite_names(root: Path, files: list[str]) -> list[str] | None:
+    """OP1 の照合のために、決めた環境の子の pytest で名前だけを集める（--collect-only。テストを走らせない・seed を使わない）。
+    出力は作業木の外の一時の場所に向け、終わったら消す（関門の口 run_contract_seeds.collect_names を使う）。"""
+    import shutil
+    import tempfile
+    rg = _load("run_contract_seeds_for_collect", HERE / "run_contract_seeds.py")
+    tmp = Path(tempfile.mkdtemp(prefix="study3-collect-"))
+    try:
+        return rg.collect_names(root, files, {}, tmp)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 @dataclass
 class Context:
     """走らせる段の部品。契約テストは、ここを差し替えて、seed に触れずに論理を確かめる（コマンドの口からは差し替えられない）。"""
@@ -599,6 +884,9 @@ class Context:
     load_tools: Callable = load_tools
     measure: Callable = measure_seed
     workers: dict = field(default_factory=lambda: dict(WORKERS))
+    collect: Callable[[Path, list[str]], list[str] | None] = collect_suite_names
+    fetch: Callable[[Git], None] = fetch_claims
+    gate_pass: Callable[[Git, dict], list[str]] = verify_gate_pass
     analysis_input: Path | None = None
     clock: Callable[[], float] = time.monotonic
     poll_seconds: float = G.POLL_SECONDS
@@ -618,11 +906,12 @@ class Outcome:
 
 
 def public_report(step: str, digest: str, status: str, *, failed_checks: list[str] | None = None,
-                  category: str | None = None, resources: dict | None = None, result: dict | None = None) -> dict:
+                  category: str | None = None, resources: dict | None = None, result_sha256: str | None = None) -> dict:
     """公開する出力だけを組み立てる（固定の設計の execution_rules）。ほかの欄を入れる口はない。
 
     - 容量：完了なら最大 RSS・時間・記録の大きさだけ（無効は状態だけ）。smoke と本番：確認ごとの ok・fail だけ（現象の量なし）
-    - 解析：完了なら確認の ok と結果（固定の設計の reporting_order）、無効なら確認ごとの ok・fail だけ（量を計算しない）
+    - 解析：完了なら確認の ok と、封印した結果の SHA-256 だけ（結果の本体は、外部の受理の後の --publish で別に出す）。無効なら
+      確認ごとの ok・fail だけ（量を計算しない）
     - 失敗：区分だけ
     """
     out = {"prereg_sha256": digest, "step": step, "status": status}
@@ -639,7 +928,9 @@ def public_report(step: str, digest: str, status: str, *, failed_checks: list[st
         raise ValueError("完了なのに不成立の確認がある")
     out["checks"] = checks
     if step == "analysis" and status == "completed":
-        out["result"] = result
+        if not (isinstance(result_sha256, str) and re.fullmatch(r"[0-9a-f]{64}", result_sha256)):
+            raise ValueError("解析の結果の SHA-256")
+        out["result_sha256"] = result_sha256
     return out
 
 
@@ -664,11 +955,14 @@ def prepare(step: str, fixed: dict, digest: str, out_dir: Path, ctx: Context) ->
         raise DeclarationMismatch("渡された事前登録のハッシュが、照合したファイルと違う")
     ctx.canonical(ctx.git)
     head = ctx.git.check_checkout()
+    ctx.fetch(ctx.git)
     tools = tool_file_hashes(ctx.root)
     environment = G.current_environment()
     approval, approval_sha = load_approval(ctx.git, step)
-    problems = check_approval(approval, step=step, digest=digest, files=files, tools=tools, environment=environment,
-                              seeds=seeds, git=ctx.git, head=head)
+    prereg = json.loads((ctx.root / PREREG_REL).read_text(encoding="utf-8"))
+    problems = ctx.gate_pass(ctx.git, prereg)
+    problems += check_approval(approval, step=step, digest=digest, files=files, tools=tools, environment=environment,
+                               seeds=seeds, git=ctx.git, head=head, collect=lambda fs: ctx.collect(ctx.root, fs))
     main_record = None
     for prior in PRIOR[step]:
         found, record = verify_prior(ctx.git, digest, prior, approval, fixed)
@@ -785,14 +1079,14 @@ def _settle(step, digest, status, result, mon, sealed, ctx, claim_commit, ref, t
     if exceeded or times.end - ctx.clock() < MIN_STEP_SECONDS:
         return _finish_failed(step, digest, "resource_limit", sealed, ctx, claim_commit, ref, times,
                               {"reason": f"封印の後の資源の確かめ（{exceeded or '時間'}）", "before_commit": resources})
-    analysis = None
-    if step == "analysis" and status == "completed":
-        analysis = json.loads((sealed.path / "analysis_result.json").read_text(encoding="utf-8"))
-        if G.sha256_file(sealed.path / "analysis_result.json") != result.get("result_sha256"):
+    result_sha = None
+    if step == "analysis" and status == "completed":           # 結果の本体は読まない（封印のまま）。SHA-256 だけを結ぶ
+        result_sha = G.sha256_file(sealed.path / "analysis_result.json")
+        if result_sha != result.get("result_sha256"):
             return _finish_failed(step, digest, "exception", sealed, ctx, claim_commit, ref, times,
                                   {"reason": "解析の結果の SHA-256 が worker の記録と違う"})
     public = public_report(step, digest, status, failed_checks=result["failed_checks"], resources=resources,
-                           result=analysis)
+                           result_sha256=result_sha)
 
     def final() -> dict:
         now = G.merge_peaks(resources, G.measured_resources(mon, sealed, ctx, ctx.clock() - times.t0))
@@ -900,10 +1194,45 @@ def _finish(step, digest, status, public, sealed, ctx, claim_commit, ref, times,
         _write_unconfirmed(step, digest, ctx, seal, G.UNCONFIRMED_AFTER_PUSH,
                            {"shared_attempt_commit": candidate, "final_check": local.get("final_check")})
         return Outcome("unconfirmed", None, EXIT_UNCONFIRMED)
-    except BaseException:                 # noqa: BLE001
-        pass
+    except BaseException:                 # noqa: BLE001 — 手元の結末・公開の報告を書けなければ、成功を返さない
+        _write_unconfirmed(step, digest, ctx, seal, "正本に結末を書いた後、手元の結末の記録か公開の報告を書けなかった。"
+                                                    "走らせ直さない", {"shared_attempt_commit": candidate})
+        return Outcome("unconfirmed", None, EXIT_UNCONFIRMED)
     code = {"completed": EXIT_DONE, "invalid": EXIT_INVALID, "failed": EXIT_FAILED}[status]
     return Outcome(status, public, code)
+
+
+def publish_result(analysis_sealed: Path, dest: Path, fixed: dict, digest: str, ctx: Context) -> dict:
+    """解析の結果の本体の公開（#228 の審査 6331820300 の C。走らせる段とは別の明示の処理。seed・脳を使わない）。
+
+    解析の札・結末（final_check を除いた形）・外部の受理（accepted_completed）が、この checkout（正本の branch にある、変更の
+    ない HEAD）にあり、正本の札の先端と結び付くことを確かめ、封印の SHA-256 と結果の本体の SHA-256 が記録と同じときだけ、結果の
+    バイトをそのまま --out（作業木の外の、まだないファイル）に書く。結果を記録の PR に足して、独立の結果審査がまとめて受理する。
+    """
+    files = G.check_files(ctx.root, ctx.checked_files)
+    if files["preregistration"] != digest:
+        raise DeclarationMismatch("事前登録のハッシュが、照合したファイルと違う")
+    ctx.canonical(ctx.git)
+    ctx.git.check_clean_and_published()
+    ctx.fetch(ctx.git)
+    approval, _sha = load_approval(ctx.git, "analysis")
+    problems, record, _raw = verify_completed(ctx.git, digest, "analysis", approval, fixed)
+    if problems:
+        raise AttemptRefused(f"解析の完了・外部の受理が確かめられない：{problems}")
+    src = analysis_sealed
+    root, out = ctx.root.resolve(), dest.resolve()
+    if src.is_symlink() or not src.is_dir() or any(p.is_symlink() or not p.is_file() for p in src.iterdir()):
+        raise AttemptRefused("--input（解析の封印の場所）が実のディレクトリと通常のファイルではない")
+    if out.exists() or out == root or root in out.parents:
+        raise AttemptRefused("--out は作業木の外の、まだないファイルにする")
+    if G.Sealed(src, 0).digest() != record["sealed_sha256"]:
+        raise AttemptRefused("解析の封印の SHA-256 が、正本の解析の結末と違う")
+    blob = (src / "analysis_result.json").read_bytes()
+    sha = hashlib.sha256(blob).hexdigest()
+    if sha != record["public"]["result_sha256"]:
+        raise AttemptRefused("結果の本体の SHA-256 が、正本の解析の結末と違う")
+    G.write_exclusive(out, blob)
+    return {"prereg_sha256": digest, "status": "published", "result_sha256": sha}
 
 
 def load_prereg(path: Path = ROOT / PREREG_REL, expected_sha256: str | None = PREREG_SHA256) -> tuple[dict, str]:
@@ -915,25 +1244,34 @@ def load_prereg(path: Path = ROOT / PREREG_REL, expected_sha256: str | None = PR
 
 
 def main(argv: list[str] | None = None, *, ctx: Context | None = None) -> int:
-    """終了の値：0 ＝ 有効に完走、2 ＝ 走らせない（札の前）、3 ＝ 無効、4 ＝ 失敗、5 ＝ 未確定（関門と同じ）。
+    """終了の値：0 ＝ 有効に完走（--publish では書き出した）、2 ＝ 走らせない（札の前）、3 ＝ 無効、4 ＝ 失敗、5 ＝ 未確定。
 
     標準出力に出すのは、正本で確定した公開の報告だけ。失敗は区分だけ、未確定は状態だけ。例外の本文・進捗・件数・時間を出さない。
+    --publish は、走らせる段とは別の、解析の結果の本体の明示の公開（publish_result）。
     キーワードの引数は契約テストのためだけ（コマンドの口からは差し替えられない）。
     """
     parser = argparse.ArgumentParser(description="実験 0045 ③ の段（STUDY3_TOOL.md を読むこと）")
-    parser.add_argument("--step", choices=STEPS, required=True)
+    parser.add_argument("--step", choices=STEPS)
+    parser.add_argument("--publish", action="store_true", help="外部の受理の後に、解析の結果の本体を --out に書き出す")
     parser.add_argument("--execute", action="store_true", help="その段の独立の GO と承認の記録の後にだけ付ける")
-    parser.add_argument("--out", type=Path, required=True, help="作業木の外の、空の場所")
-    parser.add_argument("--input", type=Path, help="解析の段だけ：本番の封印の場所")
+    parser.add_argument("--out", type=Path, required=True, help="作業木の外の、空の場所（--publish ではまだないファイル）")
+    parser.add_argument("--input", type=Path, help="解析の段：本番の封印の場所。--publish：解析の封印の場所")
     args = parser.parse_args(argv)
     try:
+        if args.publish == (args.step is not None) or (args.publish and args.execute):
+            raise AttemptRefused("--step と --publish のどちらか一つだけを付ける（--publish に --execute は付けない）")
         root = ROOT if ctx is None else ctx.root
         checked = CHECKED_FILES if ctx is None else ctx.checked_files
         _prereg, digest = load_prereg(root / PREREG_REL, checked["preregistration"][1])
         decl, _ = G.load_declaration(root / G.CHECKED_FILES["declaration"][0], checked["declaration"][1])
         G.check_supported(decl)
-        if (args.input is not None) != (args.step == "analysis"):
-            raise AttemptRefused("--input は解析の段にだけ、必ず付ける")
+        if (args.input is not None) != (args.step == "analysis" or args.publish):
+            raise AttemptRefused("--input は解析の段と --publish にだけ、必ず付ける")
+        fixed = json.loads((root / G.CHECKED_FILES["fixed_before_gate"][0]).read_text(encoding="utf-8"))
+        if args.publish:
+            ctx = ctx if ctx is not None else Context(git=Git(ROOT))
+            print(json.dumps(publish_result(args.input, args.out, fixed, digest, ctx), ensure_ascii=False))
+            return EXIT_DONE
         if not args.execute:
             G.check_files(root, checked)
             print(f"事前登録と照合の対象を確かめた（事前登録の SHA-256 {digest}）。--execute がないので走らせない")
@@ -941,7 +1279,6 @@ def main(argv: list[str] | None = None, *, ctx: Context | None = None) -> int:
         ctx = ctx if ctx is not None else Context(git=Git(ROOT))
         if args.input is not None:
             ctx.analysis_input = args.input
-        fixed = json.loads((root / G.CHECKED_FILES["fixed_before_gate"][0]).read_text(encoding="utf-8"))
         outcome = run_step(args.step, decl, fixed, digest, args.out, ctx)
     except (AttemptRefused, DeclarationMismatch, ValueError) as exc:
         print(f"走らせない：{exc}", file=sys.stderr)

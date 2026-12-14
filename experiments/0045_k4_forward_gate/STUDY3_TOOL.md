@@ -6,19 +6,21 @@
   （SHA-256 `9f18939a…f642`）、設計図、既存の道具（`gate.py`・`k4.py`・`run_contract_seeds.py`、0042 の `measure.py`、
   AS2b・AS1 の道具）は変えない。新しいファイルだけを足した
 - **次の GO**：合成の seed の契約テスト（静的審査の後）→ 容量の試験 → 盲検の smoke → 本番 → 解析と独立の検算。どれも別の GO
+- **#228 の初回の静的審査（6331820300）の A〜E**：研究の設計・標本・値・判定の基準を変えず、道具の欠陥だけを直した（§3〜§7 と
+  §10 の対応表）
 
 ## 1. ファイル
 
 | ファイル | 役目 | 既存の部品の使い方 |
 | --- | --- | --- |
 | `study3_measure.py` | 1 個体の 29 系と S0〜S5、生の記録 | `k4.build`・`clone`・`transplant`・`declare`、0042 の `Plan`・`_Probe`・`_advance_body`・`_end_record`・`_advance_each_pulse` を import |
-| `study3_checks.py` | 操作の確認 OP2〜OP14（記録から。fail-closed） | 0042 の `_o2`〜`_o15` を 29 系・12 本・二つの世界に延ばした |
+| `study3_checks.py` | 操作の確認 OP2〜OP14（記録から。fail-closed）と、解析の段の OP13 の算術の照合（`arithmetic_problems`） | 0042 の `_o2`〜`_o15` を 29 系・12 本・二つの世界に延ばした |
 | `study3_analysis.py` | 量・J_T・E_T・必ず報告する記述・札 | 事前登録の閾値の表と札の規則を読む |
-| `study3.py` | 段の監督（照合・札・封印・上限・期限・結末・公開） | `gate.py` の葉の部品を import。段・札・記録の名に結び付いた部分だけをここに置いた |
-| `monitor_0045.py` | 共通の外部の監督（一つの版） | 関門の monitor v3 を一般化 |
-| `run_study3_contract.py` | 合成の seed の契約テストの口 | `run_contract_seeds.py` の子の pytest・封印・junit の関数を import |
-| `seed_recheck_0045.py` | 手元の seed の範囲の照合の小さな共通の口（先に決めた対象だけ） | 正本の全 branch の照合は `gate.scan_seed_mentions` |
-| `tests/integration/test_k4_study3_0045.py` | seed を使わないテスト（62 件） | |
+| `study3.py` | 段の監督（照合・札・封印・上限・期限・結末・公開）と、解析の結果の本体の別の公開（`--publish`） | `gate.py` の葉の部品を import。段・札・記録の名に結び付いた部分だけをここに置いた |
+| `monitor_0045.py` | 共通の外部の監督（一つの版）と、外部の受理の機械的な照合（`accept`） | 関門の monitor v3 と、関門の承認の記録の procedure（completeness・outcome_classes・limits_through_exit）を一般化 |
+| `run_study3_contract.py` | 契約テストの口：OP1 の組①（`--suite`）と、③ の合成の seed（一つの GO につき一度だけ） | `run_contract_seeds.py` の子の pytest・封印・junit の関数を import |
+| `seed_recheck_0045.py` | 手元の seed の範囲の照合の小さな共通の口（許した根の中の、先に決めた対象だけ） | 正本の全 branch の照合は `gate.scan_seed_mentions` |
+| `tests/integration/test_k4_study3_0045.py` | seed を使わないテスト（110 件） | |
 | `tests/integration/test_k4_study3_0045_seeds.py` | 合成の seed のテスト（53 件。まだ走らせない） | |
 
 `gate.py` は凍結なので、`run_step`・`_settle`・`_finish`・`prepare`・`check_approval`・worker の監督の部分は、段の名前・
@@ -45,7 +47,7 @@
 | 確認 | どこで | 内容（要点） |
 | --- | --- | --- |
 | records | 各段 | 記録の形・系の組・欄、seed・段の札、封印の個体の組の欠け・重複・余分、解析では本番の封印の SHA-256 |
-| OP1 | 札の前 | 承認の記録の `contract_tests`：測定の commit・全コマンドの終了の値 0・結果の行・10 のテストのファイルの SHA-256 |
+| OP1 | 札の前 | 承認の記録の `contract_tests` の三つの組（§6.1）：① `suite`、② `study3_seeds`、③ `gate_seeds` |
 | OP2 | 各段 | 事前登録を含む六つの SHA-256、役、可塑の辺、全系の世界の規則・窓・手がかり・終わりの Pulse・出口、本体の介入の履歴が空、Pulse 0 の絶対の条件、配線と脳の値、W_C と W_R の Σ_0 の違いは行き先だけ、K4 と K3 の s1〜s3 の出生、走らせている間の同一性 |
 | OP3 | 各段 | CT-E10 を層 A・層 B・来歴の意図から計算し直す。本体は窓 1〜25、複製は 1〜50、持ち越しなし |
 | OP4 | 各段 | SE-T2（世界ごとと K3）。k* は B_A1 の層 A から |
@@ -57,11 +59,24 @@
 | OP10 | 各段 | SE-T8（[0, w_max]、各組の和のずれ ≤ 1e-12、X の値） |
 | OP11 | 各段 | SE-T1（9 本の P_E） |
 | OP12 | 各段 | SE-T12（B′ 3 本） |
-| OP13 | 各段 | 層 A の数え直しと層 B・Σ の SHA-256。**解析の段だけ**、s・T・S・I・δ を二つの道で計算して照らし、構造の札の前提（T ＝ 0）を確かめる |
+| OP13 | 各段 | 技術：層 A の数え直しと層 B・Σ の SHA-256（量を計算しない）。**算術（解析の二巡目だけ）**：`arithmetic_problems` が、層 A から数え直した s からの T・S・I を書き下しと解析の関数の二つの道で、P_E の Σ の接続から書き下した δ_C（三つ）・Δ・δ_R を境界の W からの解析の値と照らし、構造の前提（k* なし・12 本がビット単位で一致なら T ＝ 0 か NA で区分が合う。S に構造の札がない）を確かめる。返すのは合わなかった理由だけ |
 | OP14 | 各段 | seed がその段の範囲の中で、ほかの予約と重ならない（走らせる前の全 branch の照合は承認の記録と `scan_seed_mentions`） |
 
-**盲検**：容量・smoke・本番の測定の段では、現象の量（s・T・S・I・δ・Δ）を計算しない（OP13 の量の照合は解析の段だけ）。
+**盲検**：容量・smoke・本番の測定の段と、解析の一巡目（技術の確認）では、現象の量（s・T・S・I・δ・Δ）を計算しない。
 OP4 の k*（窓の番号）だけは SE-T2 の確かめに使い、表示も保存もしない。SE-T9・SE-T11 は契約テストで確かめる。
+
+**解析の順**（審査 6331820300 の A）：
+1. 全 200 個体の技術の確認（記録の形・meta・OP2〜OP12・OP13 の技術・OP14）、記録の組、本番の封印の SHA-256、道具の同一性。
+   一つでも合わなければ無効（量を計算しない。`stage: technical`）
+2. すべて通ったときだけ、OP13 の算術の照合（非公開の中間だけ。値を残さない）。一つでも合わなければ無効（`stage: arithmetic`）
+3. すべて通ったときだけ、量・判定・記述を計算し、結果の本体を封印に書く（`stage: done`）
+二巡目・三巡目は、一巡目に読んだ各個体のバイトの SHA-256 と同じことを確かめてから使う。違えば無効で、量を残さない。各巡の後に
+本番の封印の SHA-256 と道具の同一性を確かめ直す。
+
+**記述**（審査の E。新しい検定・判定を足さない）：E_T の p_nz・p_any は、定まる個体の分母と、全 200 個体の分母
+（`all_individuals`）の両方を出す。S の記述に、T ≠ 0 で S が 0（両方 0・打ち消し）か NA の個体の内訳と、T の区分ごとの S の区分、
+S が NA の系の名ごとの数を足した。W の恒等と δ_C の 0 の内訳は binary64 のビット列で比べる（0.0 と −0.0 は違う）。S には構造の
+札を付けない（T の構造の札は S ＝ 0 を導かない）。
 
 ## 4. 段
 
@@ -70,42 +85,111 @@ OP4 の k*（窓の番号）だけは SE-T2 の確かめに使い、表示も保
 | `capacity` | 39453〜39460 | なし | 完了：最大 RSS（各・和）・時間・記録の大きさ。無効：状態だけ | 15 分 |
 | `smoke` | 39201〜39206 | 容量の完了 | 確認ごとの ok・fail | 15 分 |
 | `main` | 39001〜39200 | 容量の完了と smoke の完了（全 ok） | 確認ごとの ok・fail | 90 分 |
-| `analysis` | 本番の記録 | 本番の完了（全 ok） | 完了：全確認 ok と結果（reporting_order の順）。無効：確認ごとの ok・fail（量を計算しない） | 60 分 |
+| `analysis` | 本番の記録 | 本番の完了（全 ok） | 完了：全確認 ok と、封印した結果の SHA-256 だけ。無効：確認ごとの ok・fail（量を計算しない） | 60 分 |
 
 - 失敗は区分（`resource_limit`・`exception`）だけ、未確定は状態だけ。例外の本文・進捗・件数・時間は封印した技術の記録にだけ書く
 - 共有の札：`refs/heads/claims/0045-k4-study3/<段>/<事前登録の SHA-256>`。手元の記録：`attempts/study3-<段>-claim-<SHA>.json`・
   `attempts/study3-<段>-attempt-<SHA>.<結末>.json`。その段と後の段の札・結末が、手元・main・正本のどこかにあれば走らない
 - 承認の記録：`approvals/study3_<段>.json`。欄は関門の v2 の形に、`prereg_id`・`prereg_sha256`・`monitor_sha256`・
-  `contract_tests`（OP1）を足したもの。`seed_recheck` は測定の段だけ
-- 解析：`--input` に本番の封印の場所を渡す。その SHA-256（`Sealed.digest`）が正本の本番の結末と同じときだけ走る。全 200 個体の
-  確認を先に行い、すべて通ったときだけ二巡目で量を計算する
+  `contract_tests`（OP1）・`prior_acceptance`（前の段ごとの、結果の独立の受理の審査の URL と、main の外部の受理の記録の SHA-256）
+  を足したもの。`seed_recheck` は測定の段だけ
+- **前提（どの段も、札の前）**：関門の valid_pass（#226）の同一性。main の関門の 3 つの記録の SHA-256 が事前登録の
+  `records_on_main_sha256` と同じ、公開の報告が事前登録の前提と同じ、外部の受理が `accepted_completed`、正本の関門の札の先端が
+  記録・事前登録・外部の受理と同じで、その結末の中身が main の記録と同じ（`verify_gate_pass`）
+- **前の段の完了**（#226 と同じ形）：main に、札（バイトのまま）・結末（`final_check` を除いた形）・外部の受理の記録
+  `attempts/study3-<段>-external-<SHA>.json`（`accepted_completed`、C1〜C8・上限・監督がすべて真）があり、外部の受理の記録の
+  SHA-256 が承認の記録の `prior_acceptance` と同じ、正本の札の先端・親子・木・中身が手元の記録と同じ。資源の生の値（`final_check`）
+  は main に置かず、外部の受理の上限の真偽と、手元の原本の SHA-256 で結ぶ。容量の試験に新しい数の基準は置かず、次の段の承認には
+  容量の試験の独立の受理を要る
+- 解析：`--input` に本番の封印の場所を渡す。その SHA-256（`Sealed.digest`）が正本の本番の結末と同じときだけ走る（§3 の解析の順）
+- **結果の本体の公開**：解析の段は、正本の結末と公開の報告に結果の SHA-256 と状態だけを書き、結果の本体は封印に置く。外部の受理が
+  main に入った後に、別の明示の処理 `study3.py --publish --input <解析の封印> --out <作業木の外のないファイル>` が、解析の札・結末・
+  外部の受理・正本の先端・封印の SHA-256・結果の SHA-256 を確かめてから、結果のバイトをそのまま書き出す。結果を記録の PR に足して、
+  独立の結果審査がまとめて受理する
+- **手元の書き込みの失敗**：正本に結末を書いた後に、手元の結末の記録か公開の報告を書けなければ未確定（成功にしない）
 - 資源：各プロセス 2 GiB、全プロセスの和 4 GiB、記録 1 GB（1,000,000,000 バイト）。見張りと止め方は関門と同じ。worker の群れに
-  残ったプロセスは止め、止めた数と、止めた後にも残った数を分けて記録し、どちらかがあれば失敗にする
+  残ったプロセスは止め、止めた数と、止めた後にも残った数を分けて記録し、どちらかがあれば失敗にする。記録の大きさの範囲は、
+  monitor では `--out`・monitor の記録の場所・解析の `--input` の和（§5）
 
 ## 5. 共通の monitor（`monitor_0045.py`）
 
 ```
 python -I experiments/0045_k4_forward_gate/monitor_0045.py --repo <clone> --step <段> \
-  --approval experiments/0045_k4_forward_gate/approvals/study3_<段>.json --out <空の場所> --record <ない場所> [--input <本番の封印>]
+  --approval experiments/0045_k4_forward_gate/approvals/study3_<段>.json --out <空の場所> --record <ない場所> [--input <本番の封印>] \
+  > <monitor の stdout> 2> <monitor の stderr>
+python -I experiments/0045_k4_forward_gate/monitor_0045.py accept --repo <clone> --step <段> --record <記録の場所> \
+  --out <同じ --out> [--input <同じ --input>] --monitor-exit <monitor の終了の値> \
+  --monitor-stdout <monitor の stdout> --monitor-stderr <monitor の stderr> --dest <ない場所>
 ```
 
-関門の v3 から足したもの：
-- **実効の cgroup**：`/proc/self/mountinfo` と `/proc/self/cgroup` から v1 の memory 階層と cgroup2 の両方を探し、自分と祖先の
-  上限・使用を読む。実効の上限（最小）と余裕の最小を記録する。memory の階層が見えない・自分の階が読めない・余裕が 4 GiB より
-  小さいなら起動しない
-- **容量が分からないときに止める**：出力の場所の大きさの stat の失敗、/proc の status の読めない生きたプロセス、起動の前の
-  メモリ・ディスクの空きの読めないことを、0 と扱わずに止める（ディスクは上限 ＋ 500 MB の空きを起動の前に要る）
+関門の v3 から足したもの（審査 6331820300 の D を含む）：
+- **実効の cgroup**：`/proc/self/mountinfo` と `/proc/self/cgroup` から、v1 の memory 階層と、memory を制御する cgroup2（根の
+  `cgroup.controllers` に memory がある階層）を探し、自分と祖先のすべての階の上限・使用を読む。実効の上限（最小）と余裕の最小を
+  記録する。memory の階層が見えない、自分の階が読めない、**途中の階のファイルがない・読めない**（ないのを許すのは本当の v2 の根の
+  `memory.max` だけ）、**取り付けの根が "/" でない（祖先が見えない。`hidden_ancestors` として記録する）**、余裕が 4 GiB より
+  小さい、のどれかなら起動しない
+- **容量が分からないときに止める**：/proc の status で **VmRSS・VmHWM がない生きたプロセス**（消えた・ゾンビは数えない）、
+  **記録の大きさの範囲（`--out`・`--record`・解析の `--input` の和）**のどれかの stat・一覧の失敗、起動の前のメモリ・ディスクの空きの
+  読めないことを、0 と扱わずに止める。まだない `--out` は 0 バイト（ディスクは上限 ＋ 500 MB の空きを起動の前に要る）
 - **このセッションだけ・止めた数と残った数**：止めるのは、起動した子のセッションで、子より後に生まれたプロセスだけ。
-  シグナルを送った数と、送った後に残った数を分けて記録する。正常な終了の後に残っていたものも同じ形で数える
-- OOM の停止の数（前後）、子の cgroup が monitor と同じか、個体の記録 1・2 個目の時点の RSS
+  **子の生まれた時刻が読めない（born が None）なら止めない**（`identity_unknown`）。止める直前に **pidfd で押さえ、セッション番号と
+  生まれた時刻を読み直し、その pidfd が生きていることを確かめてから、その pidfd にだけ** SIGKILL を送る。送った数と、送った後に
+  残った数を分けて記録する。正常な終了の後に残っていたものも同じ形で数える
+- **monitor の判定**：終わりに `monitor_verdict`（`clean` と問題の区分）を書く。終わりの値が null、子の cgroup が monitor と違う・
+  分からない、OOM の停止の数が増えた・分からない、プロセスが残った、上限を越えた、monitor が止めた、のどれかなら clean でなく、
+  終了の値は 3（clean のときだけ 0。起動の前の拒否は 2、monitor 自体の異常は 4）
+- OOM の停止の数（前後）、子の cgroup が monitor と同じか（起動の直後に読む）、個体の記録 1・2 個目の時点の RSS
+
+**外部の受理（`accept`。決めた規則だけ。実装の表 `OUTCOME_CLASSES`・`ACCEPT_CHECKS`・`LIMIT_RULES`・`RECORDS_FOR_MAIN` を
+契約テストが study3.py の `EXTERNAL_CHECKS`・`EXTERNAL_LIMITS`・`EXTERNAL_KEYS` と照らす）**：
+- 分類：monitor の記録がない・monitor の終了の値が 0・2・3 のどれでもない → `monitor_abnormal`。起動していない → `not_started`。
+  道具の終了の値 2 で、正本の札も手元の札・結末もない → `refused_before_claim`。道具が完了（終了の値 0、stdout が
+  `json_status_completed`）→ C1〜C8 がすべて真なら `accepted_completed`、ほかは `not_accepted`。無効・失敗（終了の値 3・4）で、
+  正本の札の先端の木が `[attempt.<状態>.json, claim.json]`、先端が手元の結末と同じ、monitor が止めていない、残りのプロセスが 0、
+  monitor の stdout・stderr が空 → `invalid`・`failed`。ほかは `unconfirmed`
+- C1 監督、C2 出力の区分、C3 同一性、C4 公開の報告、C5 手元の記録と正本の札、C6 封印（道具と同じ方法で計算し直す）、C7 数の形と
+  整合、C8 上限（per_process・total・wall・disk・monitor）。式は関門の `limits_through_exit` と同じで、disk は記録の大きさの範囲
+- 監督の真偽：monitor の終了の値が 0、monitor の stdout・stderr が空（大きさだけを見る）、external.json がある、受理の時に対象の
+  セッションに残りのプロセスが 0、monitor の判定が clean
+- 書くもの：`acceptance.json`（`EXTERNAL_KEYS` の欄だけ。数は起動の前・固定の技術メタと終了の値・プロセスの数だけ）と
+  `records_for_main/`（分類ごと。完了・無効は札（バイトのまま）・結末から `final_check` を除いたもの・外部の受理、失敗は札・
+  結末（書いたまま）・外部の受理、受理しない完了・未確定・monitor の異常は札と外部の受理だけ、起動しない・札の前の拒否はなし）
 
 ## 6. 契約テスト
 
-- **seed を使わない**（`test_k4_study3_0045.py`、62 件。この PR で走らせた）：固定の値、閾値の表と札の E・規則、量の定義と書き下し、
-  区分の順、SE-T11 の代数、J_T の境、0042 と同じ区間と五数、手で作った最小の記録からの個体の量と結果の形、確認の部品、盲検、
-  段の監督（偽の測定と一時の bare の git）、monitor（偽の /proc と /sys、実の sleep のプロセス）、合成の seed の口、手元の
-  seed の照合の口
-- **合成の seed**（`test_k4_study3_0045_seeds.py`、53 件。**まだ走らせない**。別の GO の後に `run_study3_contract.py` だけで走らせる）
+### 6.1 OP1（承認の記録の `contract_tests` の三つの組）
+
+| 組 | 何を | 確かめ（study3.py の `contract_problems`） |
+| --- | --- | --- |
+| ① `suite` | 既存の AS1・AS2b・0039〜0042 の契約テストと、関門と ③ の seed を使わないテスト（`CONTRACT_SUITE` の 8 ファイル） | `run_study3_contract.py --suite` の記録そのもの：測定の commit で走った、決めた命令（`command_form`）、ファイルの組と測定の commit の SHA-256、集めた名前の SHA-256 と数が、札の前にその場で集め直した名前と同じ（走らせない）、全件 passed（failed・skipped・error が 0）、終了の値 0、完全 |
+| ② `study3_seeds` | ③ の合成の seed 53 件 | 別の GO の URL と結果の受理の審査の URL（形だけ。真正は受理の審査が確かめる）、正本の契約の札（GO の URL の SHA-256）の先端が記録の結果の commit、札の commit の親が走らせた commit、結果が決めた命令・完全・全件 passed・既定の名前・前後の同一性、走らせた commit と測定の commit で ③ の道具と seed のテストが同じ |
+| ③ `gate_seeds` | #222 の 54 件（走らせ直さない） | 受理の審査の URL、既定の名前と数、走らせた commit（`c0f0a25`）が main の祖先、54 件が確かめた K4 の runtime（`k4.py`・`as2b.py`・`as1.py`）・seed のテスト・照合のファイルが測定の commit と同じ（`GATE_SEEDS_SAME_FILES`）、測定の commit の関門の道具が、受理した関門の実行の札（main の claim の `tool_files`）と同じ |
+
+`gate.py` と `run_contract_seeds.py` は #222 の後の静的審査（6345c64・c09d13e）で直して凍結したので、③ の組では #222 の実行との
+同一性を求めず、受理した関門の実行の札（SHA-256 は事前登録に固定）との同一性で結ぶ。
+
+### 6.2 口（`run_study3_contract.py`）
+
+- `--suite --approved-commit <測定の commit> --go <その段の GO> --out <空の場所>`：OP1 の組①。予約の seed を使わない。記録
+  `suite_record.json`（`SUITE_KEYS`）を書く。札を作らない
+- 既定（合成の seed）：**一つの GO につき一度だけ**。走らせる前に、正本に排他の札 `refs/heads/claims/0045-k4-study3/contract/
+  <GO の URL の SHA-256>` を「ないときだけ」作る（木は `claim.json`：GO・commit・走らせる前の同一性の SHA-256）。札があれば、
+  `--out` や計算機を変えても走らない。走らせた後に結果（`CONTRACT_RESULT_KEYS`）を、札の commit を親にした commit で札に進める。
+  技術の失敗・完全でない・予期しない例外でも結果を書き、札と結果を消さない。正本に書けなかった・確かめられなかった・手元に
+  書けなかったときは未確定（終了の値 4）で、成功にしない。GO の URL は形だけを確かめ、形は GO の真正を示さない
+
+### 6.3 テスト
+
+- **seed を使わない**（`test_k4_study3_0045.py`、110 件。この PR で走らせた）：固定の値、閾値の表と札の E・規則、量の定義と書き下し、
+  区分の順、SE-T11 の代数、J_T の境、0042 と同じ区間と五数、手で作った最小の記録からの個体の量と結果の形、記述（全個体の分母・
+  S の内訳・ビット単位・S に構造の札なし）、確認の部品、盲検、OP13 の算術の照合（δ_C・Δ・δ_R の独立の書き下し、構造の前提）、
+  解析の順（実物の `analysis_worker` を fork せずに：後ろの記録の無効・同じ個体の前の不成立・算術の不一致・二巡目の改変で算術・量に
+  進まない、実物の `check_individual` が手で作った記録を止める）、段の監督（偽の測定と一時の bare の git：OP1 の三つの組・関門の
+  valid_pass・前の段の外部の受理・結果の別の公開・手元の書き込みの失敗）、関門の valid_pass の照合（main の実物の記録と手で置いた
+  git の口）、monitor（偽の /proc と /sys、実の sleep のプロセス、実の子を起動する `_supervise`）、外部の受理の分類、契約テストの口
+  （`--suite`・一つの GO につき一度・失敗の後の結果・未確定）、手元の seed の照合の口
+- **合成の seed**（`test_k4_study3_0045_seeds.py`、53 件。**まだ走らせない**。別の GO の後に `run_study3_contract.py` だけで走らせる）。
+  確認の道は解析の段と同じ順（技術の確認がすべて通ったときだけ算術の照合）
 
 | seed | 用途 |
 | --- | --- |
@@ -124,10 +208,13 @@ python -I experiments/0045_k4_forward_gate/monitor_0045.py --repo <clone> --step
   走らせ直せない。可能な手段は、(1) 本番の直後に解析の GO を受けて同じ作業環境で続ける、(2) 封印の場所を、中身を読まずに
   バイトのまま利用者の計算機などの非公開の場所に写し、SHA-256 で照らす。どちらにするかは、容量の試験か本番の承認の記録で決める。
   上限：本番の封印は 1 GB 以下（容量の試験で見込みを測る）。道具は写しを作らない
-- 手元の seed の照合：`seed_recheck_0045.py --first … --last … --target <先に決めた対象> … --exclude-root <実行・封印の場所> …
-  --known <既知の出現> --record <記録>`。読むのは対象の中の通常のファイルだけで、symlink をたどらず、名前で除く場所（sealed・
-  .git・資格情報など）と除外の根に入らない。判断できないもの（読めない・通常のファイルでない）があれば「止めた」。出すのは
-  一致した道と数だけ。各段の承認の記録の手元の範囲に、この記録を使う
+- 手元の seed の照合：`seed_recheck_0045.py --first … --last … --allowed-root <公開の記録・技術の要約・既知の文書の場所> …
+  --target <先に決めた対象> … --exclude-root <実行・封印の場所> … --known <既知の出現> --record <記録>`。対象は許した根の中だけ。
+  対象か祖先が symlink（実の道 ≠ 絶対の道）、除外の場所の中（実の道でも照らす）なら、何も読まずに止める。読むのは対象の中の
+  通常のファイルだけで、symlink をたどらず、名前で除く場所（sealed・.git・資格情報など）と除外の根に入らない。開く前にファイル
+  ごとに、祖先の symlink がないこと・実の道が除外の中でも許した根の外でもないこと・ハードリンクの数が 1・対象と同じ装置を確かめ、
+  O_NOFOLLOW で開いて装置と inode が同じことを確かめる。別名の疑いは読まずに数えて「止めた」にする。判断できないもの（読めない・
+  通常のファイルでない）があれば「止めた」。出すのは一致した道と数だけ。各段の承認の記録の手元の範囲に、この記録を使う
 - ディスク：作業環境の空きは約 2.44 GB（2026-12-14）。monitor は記録の上限 ＋ 500 MB の空きを起動の前に要る。新しい clone を
   作るときの片付けの手順は、容量の試験の承認の記録で決める（事前登録の reuse_plan.known_constraint）
 
@@ -137,6 +224,19 @@ python -I experiments/0045_k4_forward_gate/monitor_0045.py --repo <clone> --step
 
 ## 9. 限界
 
-- 合成の seed の契約テストはまだ走らせていない。実物の runtime を通した確かめは、その GO の後に行う
+- 合成の seed の契約テストはまだ走らせていない。実物の runtime を通した確かめ（全確認が通る記録での算術の照合を含む）は、
+  その GO の後に行う。seed を使わないテストの解析の順の確かめは、偽の確認の部品と、実物の確認が止める手で作った記録で行った
 - monitor の見張りは 0.05 秒ごとの標本で、関門と同じ限界を持つ（終わりに kernel の実測の最大と合わせて確かめる）
 - seed の照合は正本の全 branch と承認の記録の範囲で、ほかの場所の記録の不在を保証しない
+- 手元の seed の照合の別名の確かめは、symlink・ハードリンク・装置の違いまで。bind mount の同じ装置の中の別名は、許した根と
+  除外の根を実の道で決めることで避ける
+
+## 10. 審査 6331820300（A〜E）への対応
+
+| 指摘 | 対応 |
+| --- | --- |
+| A 解析の順と盲検 | 三巡（§3 の解析の順）。OP13 を技術（`_op13`）と算術（`arithmetic_problems`）に分け、算術は全個体の技術の確認と封印の照合の後だけ。二巡目・三巡目は一巡目のバイトの SHA-256 で同一性を確かめる。δ_C・Δ・δ_R を P_E の Σ から独立に書き下して照らす。実物の `analysis_worker` で順を確かめるテスト |
+| B OP1・meta・前の段の受理 | OP1 の三つの組（§6.1）。meta の `tool_files`・`measurement_commit` を期待の値と照らす（OP2）。前の段は外部の受理（`prior_acceptance` と main の外部の受理の記録）を要る。main の結末は `final_check` を除く。容量に新しい数の基準を置かない。関門の valid_pass の同一性を札の前に確かめる |
+| C 公開と一回性 | 解析は結果の SHA-256 だけを正本と公開の報告に置き、本体は封印。`--publish` を別の明示の処理にした。手元の書き込みの失敗は未確定。契約の口は GO ごとの排他の札と結果（失敗でも残す）。GO の URL は形だけ |
+| D monitor と seed の照合 | §5 と §7 のとおり。受理の規則を実装の表にし、テストで study3.py の欄と照らす |
+| E 記述 | §3 の記述。新しい検定・判定を足さない |
