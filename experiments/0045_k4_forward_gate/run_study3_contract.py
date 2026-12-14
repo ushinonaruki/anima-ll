@@ -1,32 +1,37 @@
-"""実験 0045 ③：契約テストを決めた形で走らせる口（STUDY3_TOOL.md §6）。二つの形がある。
+"""実験 0045 ③：契約テストを決めた形で走らせる口（STUDY3_TOOL.md §6）。二つの組を、同じ一回性の形で走らせる。
 
-【--suite】OP1 の組①：既存の契約テストと seed を使わないテスト（study3.CONTRACT_SUITE）を、測定の commit で走らせ、記録
-（study3.SUITE_KEYS）を --out に書く。予約の seed を使わない。承認の記録の contract_tests.suite に、この記録をそのまま置き、
-study3.py の prepare が、その場で名前を集め直して照らす。
+【--suite】OP1 の組①：既存の契約テスト（AS1・AS2b・0039〜0042）と、関門と ③ の seed を使わないテスト（study3.CONTRACT_SUITE）。
+既存の契約テストは、それぞれの事前登録で技術の確認の専用に決めた合成の seed を使い、脳を作って走らせる（AS1 9001〜9006、
+AS2b 9101〜9106、0039 32301〜32399、0040 33301〜33399、0041 34301〜34399、0042 35301〜35399 の中の決めた番号）。研究の seed・
+旧い raw・封印・39000 番台の予約は使わない。「seed を使わないテスト」（test_k4_study3_0045.py など）とは区別し、別の明示の GO の
+後にだけ走らせる。
+【既定（--suite なし）】OP1 の組②：③ の合成の seed の契約テスト（tests/integration/test_k4_study3_0045_seeds.py、53 件、
+39331〜39336）。道具の静的審査の後の、別の明示の技術の GO の後だけ。
 
-【既定（合成の seed）】OP1 の組②：③ の合成の seed の契約テスト（tests/integration/test_k4_study3_0045_seeds.py、53 件）。
-道具の静的審査の後の、別の明示の技術の GO（具体的な審査の URL と、その GO が対象にした commit）の後だけ。一つの GO につき
-一度だけ走る（--out を変えても、計算機を変えても走らない）：
-- 走らせる前に、正本に排他の札 refs/heads/claims/0045-k4-study3/contract/<GO の URL の SHA-256> を「ないときだけ」作る
-  （札の commit の親は GO の commit、木は claim.json（GO・commit・走らせる前の同一性））。札があれば走らない
-- 走らせた後に、結果（study3.CONTRACT_RESULT_KEYS：完全性・終了の値・数・既定の名前の SHA-256・前後の同一性）を、札の
-  commit を親にした commit で札に進める。技術の失敗・完全でない・予期しない例外でも結果を書き、札と結果を消さない
+どちらの組も、一つの組の一つの GO につき一度だけ走る（--out を変えても、計算機を変えても走らない）：
+- 走らせる前に、同じ決めた環境の子で名前だけを集め（走らせない）、正本に排他の札 refs/heads/claims/0045-k4-study3/contract/
+  <SHA-256(組 "\n" GO の URL)> を「ないときだけ」作る（gate._create_shared_claim：created ／ rejected ／ unknown）。札の commit
+  の親は GO の commit、木は claim.json（study3.CONTRACT_CLAIM_KEYS：組・GO・commit・対象・集めた名前の SHA-256 と数・走らせる前の
+  同一性）。札があれば（rejected）走らない。成否が分からない（unknown：打ち切り・通信の途絶など）ときは、遠隔に札ができた可能性を
+  否定できないので「未確定」（終了の値 4）として、組・GO・候補の commit・札の名を手元に書き、走らせない。同じ GO を使い直さない
+- 走らせた後に、結果（study3.CONTRACT_RESULT_KEYS：名前ごとの結末・完全性・終了の値・数・前後の同一性）を、札の commit を親に
+  した commit で札に進める（木は claim.json と result.json。claim.json は札の commit と同じバイト）。技術の失敗・完全でない・
+  予期しない例外でも結果を書き、札と結果を消さない
 - 正本に書けなかった・確かめられなかったとき、手元の記録を書けなかったときは「未確定」（終了の値 4）で、成功にしない
 - GO の URL は形だけを確かめる。形は GO の真正を示さない。真正と結果は、独立の結果の受理の審査が確かめる（承認の記録の
-  study3_seeds.acceptance）
-環境変数 ANIMA_0045_STUDY3_CONTRACT_SEEDS は、誤って集めないための補助で、GO そのものではない。この口は、それを自分で置く。
+  contract_tests の acceptance）。段の実行の時は、study3.py が、正本の札に確定した記録とファイルの同一性だけを照らす
+  （テストの名前を集め直さない）
+環境変数 ANIMA_0045_STUDY3_CONTRACT_SEEDS は、組②を誤って集めないための補助で、GO そのものではない。この口は、それを自分で置く。
 
-関門の口（run_contract_seeds.py。凍結）と同じ守りを、③ のテストのモジュール・既定の名前・範囲の照合の既知の道に当てる。
-決めた環境の子の pytest・出力の封印・junit の読み・子の環境の確かめは、関門の口の関数を import して使う（写して直さない）。
-完全性の判定（evaluate）は、既定の件数を引数にした形でここに置く（関門の口の文は 54 件に結び付いているため）。
+関門の口（run_contract_seeds.py。凍結）と同じ守りを当てる。決めた環境の子の pytest・出力の封印・junit の読み・子の環境の
+確かめは、関門の口の関数を import して使う（写して直さない）。完全性の判定（evaluate）は、既定の名前を引数にした形でここに置く。
 
 守ること（関門の口と同じ）
 - origin が正本で、HEAD が GO の commit とちょうど同じ、作業木に変更も追跡されないファイルもない、六つのファイル（関門の五つと
   ③ の事前登録）が固定の SHA-256、--out が作業木の外で空、GO の URL の形が具体的
-- 範囲の照合：正本の全 branch の先端で、39301〜39399 の数が出るのは KNOWN_PATHS だけ（必要だが十分でない。使用の履歴の照合は
-  GO の手続きで別に行う）
-- 走らせる前に、同じ環境で、集めるテストの名前が既定の EXPECTED_COUNT 件とちょうど同じことを確かめる（seed を使わない）
-- 外に出すのは、既定のテストの名前と結末、その数、完全性の区分、札と結果の commit だけ。値・例外の本文・時間を出さない
+- 組②の範囲の照合：正本の全 branch の先端で、39301〜39399 の数が出るのは KNOWN_PATHS だけ（必要だが十分でない）
+- 組②は、集める名前が既定の EXPECTED_COUNT 件とちょうど同じ。組①は、集めた名前が空でなく重複がない
+- 外に出すのは、テストの名前と結末、その数、完全性の区分、札と結果の commit だけ。値・例外の本文・時間を出さない
 """
 
 import argparse
@@ -37,6 +42,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -142,20 +148,25 @@ def command_form(paths: list[str], *, seeds: bool) -> list[str]:
             "<root>/pyproject.toml", "--junitxml=<sealed>/junit.xml", *paths]
 
 
+KIND_FILES = {"suite": list(SUITE_FILES), "study3_seeds": [SEED_MODULE]}
+
+
 def identity(root: Path) -> dict:
-    """走らせる前後で比べる同一性：src の digest、③ の道具のファイル、seed のテストのモジュールと、③ の seed を使わないテスト。"""
+    """走らせる前後で比べる同一性：src の digest、③ の道具のファイル、両方の組の対象のテスト。"""
     files = (*S3.TOOL_FILES, SEED_MODULE, *SUITE_FILES)
     return {"src": G.src_digest(root), "files": {rel: G.sha256_file(root / rel) for rel in files}}
 
 
-def contract_ref(go: str) -> str:
-    return f"{S3.CLAIM_REF_PREFIX}/contract/{S3.contract_claim_digest(go)}"
+def contract_ref(kind: str, go: str) -> str:
+    return S3.contract_ref(kind, go)
 
 
-def result_record(head: str, go: str, verdict: dict, unchanged: bool) -> dict:
+def result_record(kind: str, head: str, go: str, files_sha256: dict, verdict: dict, unchanged: bool) -> dict:
     """正本の契約の札に置く結果（study3.CONTRACT_RESULT_KEYS）。値・例外の本文・時間の長さを入れない。"""
     names = [x for x, _o in verdict["tests"]]
-    rec = {"commit": head, "go": go, "command": command_form([SEED_MODULE], seeds=True),
+    files = KIND_FILES[kind]
+    rec = {"kind": kind, "commit": head, "go": go, "command": command_form(files, seeds=kind == "study3_seeds"),
+           "test_files": files, "files_sha256": files_sha256,
            "complete": verdict["complete"] and unchanged,
            "all_passed": verdict["all_passed"] and verdict["complete"] and unchanged, "pytest_exit": verdict["pytest_exit"],
            "counts": verdict["counts"], "names_sha256": S3.names_digest(names), "tests": verdict["tests"],
@@ -172,7 +183,7 @@ def failure_verdict(category: str) -> dict:
 
 
 def _preflight(args, git, canonical) -> tuple[str, Path, Path]:
-    """走らせる前の確かめ（両方の形に共通）。HEAD・正本・作業木・出力先・照合のファイル。"""
+    """走らせる前の確かめ（両方の組に共通）。HEAD・正本・作業木・出力先・照合のファイル・子の環境。"""
     (canonical or G.canonical_check)(git)
     head = git.check_clean_and_published()
     if head != args.approved_commit:
@@ -191,51 +202,12 @@ def _preflight(args, git, canonical) -> tuple[str, Path, Path]:
     return head, root, out
 
 
-def run_suite(args, *, git=None, canonical=None, runner=None, collector=None) -> int:
-    """OP1 の組①（seed を使わない）。記録を --out/suite_record.json に書き、標準出力にも同じものを出す。"""
-    try:
-        git = git or G.Git(ROOT)
-        head, root, out = _preflight(args, git, canonical)
-        before = identity(root)
-        sealed = out / "sealed"
-        sealed.mkdir(parents=True, exist_ok=False)
-        os.chmod(sealed, 0o700)
-        collected = (collector or R.collect_names)(root, list(SUITE_FILES), {}, sealed)
-        if not collected or len(collected) != len(set(collected)):
-            raise G.AttemptRefused("走らせる前に、集めるテストの名前を得られなかった")
-    except (G.AttemptRefused, G.DeclarationMismatch) as exc:
-        print(f"走らせない：{exc}", file=sys.stderr)
-        return EXIT_REFUSED
-    except BaseException as exc:          # noqa: BLE001 — 走らせる前の予期しない例外・中断。中身を出さない
-        print(f"走らせない（予期しない例外 {type(exc).__name__}）", file=sys.stderr)
-        return EXIT_REFUSED
-    try:
-        run = (runner or R.run_isolated_pytest)(root, list(SUITE_FILES), {}, sealed)
-        verdict = evaluate_run(collected, run, frozenset(collected))
-        unchanged = identity(root) == before
-        record = {"commit": head, "command": command_form(list(SUITE_FILES), seeds=False), "test_files": list(SUITE_FILES),
-                  "files_sha256": {f: G.sha256_file(root / f) for f in SUITE_FILES},
-                  "names_sha256": S3.names_digest(collected), "count": len(collected), "counts": verdict["counts"],
-                  "pytest_exit": verdict["pytest_exit"], "complete": verdict["complete"] and unchanged,
-                  "all_passed": verdict["all_passed"] and unchanged,
-                  "ran_at": datetime.datetime.now(datetime.UTC).isoformat()}
-        assert set(record) == S3.SUITE_KEYS
-        G.write_exclusive(out / "suite_record.json", record)
-        print(json.dumps(record, ensure_ascii=False))
-    except BaseException as exc:          # noqa: BLE001 — 走らせた後の予期しない例外。区分だけを出す
-        print(json.dumps({"complete": False, "problems": [f"予期しない例外 {type(exc).__name__}"]}, ensure_ascii=False))
-        return EXIT_INCOMPLETE
-    if not record["complete"]:
-        return EXIT_INCOMPLETE
-    return EXIT_ALL_PASSED if record["all_passed"] else EXIT_NOT_ALL_PASSED
-
-
-def _push_result(git, head: str, go: str, ref: str, claim_commit: str, claim_bytes: bytes, result: dict) -> str | None:
+def _push_result(git, kind: str, go: str, ref: str, claim_commit: str, claim_bytes: bytes, result: dict) -> str | None:
     """結果を札の commit の子として正本の札に進める。進めたら結果の commit、確かめられなければ None。"""
     try:
         result_bytes = (json.dumps(result, ensure_ascii=False, indent=1) + "\n").encode("utf-8")
         commit = git.commit_files({"claim.json": claim_bytes, "result.json": result_bytes}, claim_commit,
-                                  f"0045 study3 contract result {S3.contract_claim_digest(go)}")
+                                  f"0045 study3 contract result {kind} {S3.contract_claim_digest(kind, go)}")
         if not git.push_update(commit, ref, claim_commit):
             return None
         return commit if git.remote_refs(f"{S3.CLAIM_REF_PREFIX}/contract").get(ref) == commit else None
@@ -243,61 +215,80 @@ def _push_result(git, head: str, go: str, ref: str, claim_commit: str, claim_byt
         return None
 
 
+def _write_local(out: Path, items: dict) -> bool:
+    try:
+        for name, data in items.items():
+            G.write_exclusive(out / name, data)
+        return True
+    except BaseException:                 # noqa: BLE001 — 手元に書けない：未確定
+        return False
+
+
 def main(argv: list[str] | None = None, *, git=None, canonical=None, seed_scan=None, runner=None,
          collector=None) -> int:
-    """終了の値：0 ＝ 完全で全件 passed、1 ＝ 完全だが passed でない結末がある、2 ＝ 走らせない（札の前）、3 ＝ 完全でない・
-    予期しない例外（結果は札に書いた）、4 ＝ 未確定（札・結果・手元の記録を確かめられない。成功にしない）。
+    """終了の値：0 ＝ 完全で全件 passed、1 ＝ 完全だが passed でない結末がある、2 ＝ 走らせない（札の前・札が既にある）、
+    3 ＝ 完全でない・予期しない例外（結果は札に書いた）、4 ＝ 未確定（札・結果・手元の記録を確かめられない。成功にしない）。
 
     キーワードの引数は契約テストのためだけ（コマンドの口からは差し替えられない）。
     """
     parser = argparse.ArgumentParser(description="実験 0045 ③ の契約テスト（STUDY3_TOOL.md §6）")
-    parser.add_argument("--suite", action="store_true", help="OP1 の組①（seed を使わない）。承認の記録の準備で走らせる")
+    parser.add_argument("--suite", action="store_true", help="OP1 の組①（既存の契約テスト。旧い技術用の合成の seed を使う）")
     parser.add_argument("--approved-commit", required=True, help="GO が対象にした commit（40 字）")
     parser.add_argument("--go", required=True, help="明示の技術の GO の具体的な審査の URL（形だけを確かめる）")
     parser.add_argument("--out", type=Path, required=True, help="作業木の外の、空の場所")
     args = parser.parse_args(argv)
-    if args.suite:
-        return run_suite(args, git=git, canonical=canonical, runner=runner, collector=collector)
+    kind = "suite" if args.suite else "study3_seeds"
+    files = KIND_FILES[kind]
+    env_extra = {ENV_NAME: ENV_VALUE} if kind == "study3_seeds" else {}
     try:
         git = git or G.Git(ROOT)
         head, root, out = _preflight(args, git, canonical)
-        unknown = [(p, n) for p, n in (seed_scan or G.scan_seed_mentions)(git, *CONTRACT_RANGE) if p not in KNOWN_PATHS]
-        if unknown:
-            raise G.AttemptRefused(f"契約の seed の範囲が、決めた文書とテストのほかに出る：{sorted({p for p, _n in unknown})}")
-        ref = contract_ref(args.go)
+        if kind == "study3_seeds":
+            unknown = [(p, n) for p, n in (seed_scan or G.scan_seed_mentions)(git, *CONTRACT_RANGE) if p not in KNOWN_PATHS]
+            if unknown:
+                raise G.AttemptRefused(f"契約の seed の範囲が、決めた文書とテストのほかに出る：{sorted({p for p, _n in unknown})}")
+        ref = contract_ref(kind, args.go)
         if git.remote_refs(f"{S3.CLAIM_REF_PREFIX}/contract").get(ref) is not None:
-            raise G.AttemptRefused("この GO の契約の札が正本に既にある（一つの GO につき一度だけ。走らせ直さない）")
+            raise G.AttemptRefused("この組と GO の契約の札が正本に既にある（一つの GO につき一度だけ。走らせ直さない）")
         before = identity(root)
+        files_sha256 = {f: G.sha256_file(root / f) for f in files}
         sealed = out / "sealed"
         sealed.mkdir(parents=True, exist_ok=False)
         os.chmod(sealed, 0o700)
-        env_extra = {ENV_NAME: ENV_VALUE}
-        collected = (collector or R.collect_names)(root, [SEED_MODULE], env_extra, sealed)   # 走らせない（seed を使わない）
-        if collected is None or len(collected) != EXPECTED_COUNT or set(collected) != EXPECTED_NAMES:
+        collected = (collector or R.collect_names)(root, files, env_extra, sealed)   # 名前だけ（走らせない）
+        if not collected or len(collected) != len(set(collected)):
+            raise G.AttemptRefused("走らせる前に、集めるテストの名前を得られなかった")
+        if kind == "study3_seeds" and (len(collected) != EXPECTED_COUNT or set(collected) != EXPECTED_NAMES):
             raise G.AttemptRefused(f"集めるテストの名前が、既定の {EXPECTED_COUNT} 件とちょうど同じでない")
-        claim = {"go": args.go, "commit": head, "identity_before_sha256":
-                 hashlib.sha256(json.dumps(before, sort_keys=True).encode("utf-8")).hexdigest(),
+        expected = EXPECTED_NAMES if kind == "study3_seeds" else frozenset(collected)
+        claim = {"kind": kind, "go": args.go, "commit": head, "test_files": files,
+                 "collected_sha256": S3.names_digest(collected), "collected_count": len(collected),
+                 "identity_before_sha256": hashlib.sha256(json.dumps(before, sort_keys=True).encode("utf-8")).hexdigest(),
                  "claimed_at": datetime.datetime.now(datetime.UTC).isoformat()}
+        assert set(claim) == S3.CONTRACT_CLAIM_KEYS
         claim_bytes = (json.dumps(claim, ensure_ascii=False, indent=1) + "\n").encode("utf-8")
         claim_commit = git.commit_files({"claim.json": claim_bytes}, head,
-                                        f"0045 study3 contract claim {S3.contract_claim_digest(args.go)}")
-        status = git.push_create(claim_commit, ref)
+                                        f"0045 study3 contract claim {kind} {S3.contract_claim_digest(kind, args.go)}")
     except (G.AttemptRefused, G.DeclarationMismatch) as exc:
         print(f"走らせない：{exc}", file=sys.stderr)
         return EXIT_REFUSED
     except BaseException as exc:          # noqa: BLE001 — 走らせる前の予期しない例外・中断。中身を出さない
         print(f"走らせない（予期しない例外 {type(exc).__name__}）", file=sys.stderr)
         return EXIT_REFUSED
+    status = G._create_shared_claim(SimpleNamespace(git=git), claim_commit, ref)   # 凍結の関門の区分（例外は unknown）
     if status == "rejected":
-        print("走らせない：この GO の契約の札を作れなかった（既にある）", file=sys.stderr)
+        print("走らせない：この組と GO の契約の札を作れなかった（既にある）", file=sys.stderr)
         return EXIT_REFUSED
     if status != "created":
-        print(json.dumps({"status": "unconfirmed", "stage": "claim"}, ensure_ascii=False))
+        note = {"status": "unconfirmed", "stage": "claim", "kind": kind, "go": args.go, "claim_ref": ref,
+                "candidate_commit": claim_commit, "commit": head}
+        _write_local(out, {"claim_unconfirmed.json": note, "claim.json": claim_bytes})
+        print(json.dumps(note, ensure_ascii=False))
         return EXIT_UNCONFIRMED
     # ---- 札の後：何が起きても結果を札に書く（技術の失敗を含む）。走らせ直さない ----
     try:
-        run = (runner or R.run_isolated_pytest)(root, [SEED_MODULE], env_extra, sealed)
-        verdict = evaluate_run(collected, run)
+        run = (runner or R.run_isolated_pytest)(root, files, env_extra, sealed)
+        verdict = evaluate_run(collected, run, expected)
         unchanged = identity(root) == before
     except BaseException as exc:          # noqa: BLE001 — 走らせた後の予期しない例外。区分だけを書く
         verdict = failure_verdict(f"予期しない例外 {type(exc).__name__}")
@@ -305,19 +296,13 @@ def main(argv: list[str] | None = None, *, git=None, canonical=None, seed_scan=N
             unchanged = identity(root) == before
         except BaseException:             # noqa: BLE001 — 同一性を確かめられない：変わったとみなす
             unchanged = False
-    result = result_record(head, args.go, verdict, unchanged)
-    result_commit = _push_result(git, head, args.go, ref, claim_commit, claim_bytes, result)
+    result = result_record(kind, head, args.go, files_sha256, verdict, unchanged)
+    result_commit = _push_result(git, kind, args.go, ref, claim_commit, claim_bytes, result)
     public = {"claim_ref": ref, "claim_commit": claim_commit, "result_commit": result_commit, **result}
-    try:
-        G.write_exclusive(out / "claim.json", claim_bytes)
-        G.write_exclusive(out / "result.json", result)
-        G.write_exclusive(out / "public_summary.json", public)
-        local_ok = True
-    except BaseException:                 # noqa: BLE001 — 手元に書けない：未確定
-        local_ok = False
+    local_ok = _write_local(out, {"claim.json": claim_bytes, "result.json": result, "public_summary.json": public})
     if result_commit is None or not local_ok:
         print(json.dumps({"status": "unconfirmed", "stage": "result" if result_commit is None else "local",
-                          "claim_commit": claim_commit}, ensure_ascii=False))
+                          "kind": kind, "claim_commit": claim_commit}, ensure_ascii=False))
         return EXIT_UNCONFIRMED
     print(json.dumps(public, ensure_ascii=False))
     if not result["complete"]:

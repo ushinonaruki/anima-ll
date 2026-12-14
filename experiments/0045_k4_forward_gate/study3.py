@@ -16,14 +16,15 @@
 - 段の順：smoke は容量の試験、本番は容量の試験と smoke、解析は本番が、それぞれ正本で完了し、外部の監督を含めて受理された
   ことを確かめる（main の札・結末（final_check を除いたもの）・外部の受理の記録 study3-<段>-external-<SHA>.json、正本の札の
   先端・木・中身、承認の記録の prior_acceptance の審査の URL と外部の受理の記録の SHA-256。#226 と同じ形）
-- OP1：承認の記録の contract_tests を、決めた組（既存の契約テストと seed を使わないテストの組、③ の合成の seed の実行の正本の
-  札、#222 の 54 件の再利用の同一性）として照らす（STUDY3_TOOL.md §6）
+- OP1：承認の記録の contract_tests を、決めた組（① 既存の契約テスト（旧い技術用の合成の seed を使う）と seed を使わないテスト、
+  ② ③ の合成の seed、それぞれの正本の契約の札に確定した記録、③ #222 の 54 件の再利用の同一性）として照らす。段の実行の時は
+  確定した記録とファイルの同一性だけを照らし、テストの名前を集め直さない（STUDY3_TOOL.md §6）
 - 測定（容量・smoke・本番）：1 個体ずつ 29 系を走らせ、記録を gzip（無損失）で封印の場所に書き、書いたバイトを読み直して技術の
   確認を当て、記録を手放す。現象の量を計算しない。全個体の後に、記録の組の欠け・重複を確かめる
 - 解析：本番の封印の SHA-256 を正本の本番の結末と照らした後に、(1) 全 200 個体の技術の確認、(2) すべて通れば OP13 の算術の
   照合（非公開の中間だけ）、(3) すべて通れば量・判定・記述、の順に進む。二巡目・三巡目は、一巡目に読んだバイトの SHA-256 と
   同じことを確かめてから使う。結果の本体は封印し、正本と公開の報告には結果の SHA-256 と状態だけを書く。結果の本体の公開は、
-  外部の受理が main に入った後の別の明示の処理（--publish）
+  外部の受理が main に入った後の別の明示の処理（--publish。checkout が origin/main と同じときだけ）
 - 公開：容量は資源の 4 つの量、smoke と本番は確認ごとの ok・fail、解析は確認ごとの ok と結果の SHA-256。失敗は区分だけ。
   未確定は状態だけ
 """
@@ -82,7 +83,7 @@ EXPERIMENT = "0045_study3"
 CHECK_IDS = ("records",) + tuple(f"OP{i}" for i in range(1, 15))
 FAILURE_CATEGORIES = G.FAILURE_CATEGORIES
 RESOURCE_KEYS = ("peak_rss_bytes", "peak_rss_bytes_total", "wall_seconds", "sealed_bytes")
-CONTRACT_SUITE = (                                            # OP1 の組①：既存の契約テストと seed を使わないテスト
+CONTRACT_SUITE = (                                            # OP1 の組①：既存の契約テスト（旧い技術用の seed）と seed を使わないテスト
     "tests/integration/test_as1_contract.py", "tests/integration/test_as2b_contract.py",
     "tests/integration/test_as2b_rule_dependence_0039.py", "tests/integration/test_as2b_weight_extremes_0040.py",
     "tests/integration/test_as2b_rule_weight_direction_0041.py", "tests/integration/test_as2b_rule_weight_transplant_0042.py",
@@ -92,13 +93,17 @@ STUDY3_SEED_MODULE = "tests/integration/test_k4_study3_0045_seeds.py"    # OP1 �
 CONTRACT_TEST_FILES = CONTRACT_SUITE + (GATE_SEED_MODULE, STUDY3_SEED_MODULE)
 GATE_SEED_RUNNER = f"{EXP_REL}/run_contract_seeds.py"
 CONTRACT_KEYS = {"suite", "study3_seeds", "gate_seeds"}
-SUITE_KEYS = {"commit", "command", "test_files", "files_sha256", "names_sha256", "count", "counts", "pytest_exit",
-              "complete", "all_passed", "ran_at"}
-STUDY3_SEEDS_KEYS = {"go", "acceptance", "run_commit", "claim_digest", "result_commit"}
+# OP1 の組①・②：run_study3_contract.py が GO ごとの正本の排他の札に置いた、確定した記録を参照する欄（段の実行の時は集め直さない）
+RUN_GROUP_KEYS = {"go", "acceptance", "run_commit", "claim_digest", "result_commit"}
+SUITE_KEYS = STUDY3_SEEDS_KEYS = RUN_GROUP_KEYS
+CONTRACT_KINDS = {"suite": CONTRACT_SUITE, "study3_seeds": (STUDY3_SEED_MODULE,)}
+CONTRACT_CLAIM_KEYS = {"kind", "go", "commit", "test_files", "collected_sha256", "collected_count",
+                       "identity_before_sha256", "claimed_at"}
 GATE_SEEDS_KEYS = {"reuse_of", "acceptance", "run_commit", "names_sha256", "count"}
 GATE_SEEDS_REUSE_OF = "#222"
-CONTRACT_RESULT_KEYS = {"commit", "go", "command", "complete", "all_passed", "pytest_exit", "counts", "names_sha256",
-                        "tests", "names_outside_the_default", "problems", "identity_unchanged", "ran_at"}
+CONTRACT_RESULT_KEYS = {"kind", "commit", "go", "command", "test_files", "files_sha256", "complete", "all_passed",
+                        "pytest_exit", "counts", "names_sha256", "tests", "names_outside_the_default", "problems",
+                        "identity_unchanged", "ran_at"}
 # #222 の 54 件の再利用：走らせた commit（c0f0a25）と測定の commit で同じでなければならないもの（54 件が確かめた K4 の runtime・
 # テストのモジュール・照合のファイル）。gate.py は #222 の後の静的審査で直して凍結したので、ここに入れず、受理した関門の実行の
 # 札（main の claim の tool_files。SHA-256 は事前登録に固定）と測定の commit の同一性で結ぶ
@@ -106,7 +111,10 @@ GATE_SEEDS_SAME_FILES = (f"{EXP_REL}/k4.py", "experiments/as2b_choice/as2b.py", 
                          GATE_SEED_MODULE)
 EXTERNAL_KEYS = {"prereg_sha256", "step", "outcome_class", "accepted", "tool_exit_code", "tool_status", "failure_category",
                  "checks", "limits_within", "supervision", "external", "external_json_sha256", "local_records",
-                 "local_record_sha256", "canonical_claim_tip", "canonical_tip_tree", "sealed_sha256_recomputed_matches"}
+                 "local_record_sha256", "canonical_state", "canonical_claim_tip", "canonical_tip_tree",
+                 "sealed_sha256_recomputed_matches"}
+EXTERNAL_SUPERVISION = {"monitor_exit_clean", "monitor_stdout_empty", "monitor_stderr_empty", "external_record_present",
+                        "remnants_external_readable", "remnants_external_zero", "monitor_verdict_clean"}
 EXTERNAL_CHECKS = tuple(f"C{i}" for i in range(1, 9))
 EXTERNAL_LIMITS = ("per_process", "total", "wall", "disk", "monitor")
 SEED_RECHECK_SCOPES = G.SEED_RECHECK_SCOPES
@@ -254,9 +262,15 @@ def names_digest(names) -> str:
     return hashlib.sha256("\n".join(sorted(names)).encode("utf-8")).hexdigest()
 
 
-def contract_claim_digest(go: str) -> str:
-    """合成の seed の契約テストの札の名：GO の URL の文字列の SHA-256（同じ GO は一度だけ）。"""
-    return hashlib.sha256(go.encode("utf-8")).hexdigest()
+def contract_claim_digest(kind: str, go: str) -> str:
+    """契約テストの札の名：組の名と GO の URL の文字列の SHA-256（同じ組の同じ GO は一度だけ）。"""
+    if kind not in CONTRACT_KINDS:
+        raise ValueError(kind)
+    return hashlib.sha256(f"{kind}\n{go}".encode("utf-8")).hexdigest()
+
+
+def contract_ref(kind: str, go: str) -> str:
+    return f"{CLAIM_REF_PREFIX}/contract/{contract_claim_digest(kind, go)}"
 
 
 def _sha_at(git: Git, commit: str, rel: str) -> str | None:
@@ -281,15 +295,81 @@ def _parents(git: Git, commit: str) -> list[str]:
     return git.out("rev-list", "--parents", "-n", "1", commit).split()[1:]
 
 
-def contract_problems(approval: dict, git: Git, head: str, collect: Callable[[list[str]], list[str] | None]) -> list[str]:
-    """OP1：承認の記録の contract_tests を、決めた三つの組として照らす（#228 の審査 6331820300 の B）。
+def _tree(git: Git, commit: str) -> list[str] | None:
+    res = git.run("ls-tree", "--name-only", commit)
+    return res.stdout.decode("utf-8").split() if res.returncode == 0 else None
 
-    ① suite（既存の AS1・AS2b・0039〜0042 の契約テストと、関門と ③ の seed を使わないテスト）：run_study3_contract.py --suite の
-       記録そのもの。測定の commit で走り、ファイルの組と SHA-256、集めた名前（いまこの作業木で集め直した名前と同じ SHA-256・数）、
-       全件 passed（failed・skipped・error なし）、終了の値 0、完全
-    ② study3_seeds（③ の合成の seed 53 件）：別の GO の URL と結果の受理の審査の URL、正本の契約の札（GO の URL の SHA-256）の
-       先端が記録の結果の commit で、その結果が完全・全件 passed・既定の名前、札の commit が走らせた commit から出て、走らせた
-       commit と測定の commit で ③ の道具と seed のテストのファイルが同じ
+
+def _src_tree(git: Git, commit: str) -> str | None:
+    res = git.run("rev-parse", f"{commit}:src")
+    return res.stdout.decode("utf-8").strip() if res.returncode == 0 else None
+
+
+def run_group_problems(kind: str, group: dict, git: Git, head: str, commit: str) -> list[str]:
+    """OP1 の組①（suite）・②（study3_seeds）：正本の契約の札に確定した記録だけを照らす（走らせない・集め直さない）。
+
+    札の名（組と GO の SHA-256）、先端 ＝ 記録の結果の commit、結果の木 [claim.json, result.json] と札の木 [claim.json]、札の
+    blob が結果の commit でも同じ、札の親 ＝ 走らせた commit（main の祖先）、札の欄（組・GO・commit・対象・走らせる前に集めた
+    名前の SHA-256 と数）、結果の欄（組・commit・GO・決めた命令・対象と SHA-256・完全・全件 passed・終了の値 0・問題なし・前後の
+    同一性）、名前ごとの結末（重複・余分なし、すべて passed、数・SHA-256 が札の集めた名前と同じ。② は既定の 53 件とも同じ）、
+    走らせた commit と測定の commit で、③ の道具・対象のファイル・src の木が同じ。GO と受理の URL は形だけを確かめる
+    （真正は審査の側が確かめる）。
+    """
+    label = f"OP1 {kind}"
+    if not isinstance(group, dict) or set(group) != RUN_GROUP_KEYS:
+        return [f"{label} の欄"]
+    rc = _load(f"run_study3_contract_for_{kind}", HERE / "run_study3_contract.py")
+    files = list(CONTRACT_KINDS[kind])
+    problems = []
+    go, run_commit = str(group["go"]), group["run_commit"]
+    if not (G.GO_URL.match(go) and G.GO_URL.match(str(group["acceptance"]))):
+        problems.append(f"{label} の GO・受理の審査の URL の形")
+    if group["claim_digest"] != contract_claim_digest(kind, go):
+        problems.append(f"{label} の札の名が組と GO に結び付いていない")
+    if not _commit_ok(git, run_commit, head):
+        return problems + [f"{label} を走らせた commit が main の祖先でない"]
+    if not _same_files(git, run_commit, commit, (*TOOL_FILES, *files)) or _src_tree(git, run_commit) is None \
+            or _src_tree(git, run_commit) != _src_tree(git, commit):
+        problems.append(f"{label} を走らせた commit と測定の commit で、③ の道具・対象のテスト・src が違う")
+    tip = git.remote_refs(f"{CLAIM_REF_PREFIX}/contract").get(f"{CLAIM_REF_PREFIX}/contract/{group['claim_digest']}")
+    if tip is None or tip != group["result_commit"]:
+        return problems + [f"{label} の正本の契約の札の先端が、記録の結果の commit と違う"]
+    parents = _parents(git, tip)
+    claim_c = parents[0] if len(parents) == 1 else None
+    claim = _blob_json(git, claim_c, "claim.json") if claim_c else None
+    if not (claim_c and _tree(git, tip) == ["claim.json", "result.json"] and _tree(git, claim_c) == ["claim.json"]
+            and git.show(tip, "claim.json") == git.show(claim_c, "claim.json") and _parents(git, claim_c) == [run_commit]
+            and isinstance(claim, dict) and set(claim) == CONTRACT_CLAIM_KEYS and claim["kind"] == kind
+            and claim["go"] == go and claim["commit"] == run_commit and claim["test_files"] == files):
+        return problems + [f"{label} の正本の札の木・中身・親子"]
+    result = _blob_json(git, tip, "result.json")
+    if not (isinstance(result, dict) and set(result) == CONTRACT_RESULT_KEYS and result["kind"] == kind
+            and result["commit"] == run_commit and result["go"] == go
+            and result["command"] == rc.command_form(files, seeds=kind == "study3_seeds")
+            and result["test_files"] == files and result["files_sha256"] == {f: _sha_at(git, run_commit, f) for f in files}
+            and result["complete"] is True and result["all_passed"] is True and result["pytest_exit"] == 0
+            and result["problems"] == [] and result["names_outside_the_default"] == 0
+            and result["identity_unchanged"] is True):
+        return problems + [f"{label} の正本の結果が、決めた命令・対象・完全・全件 passed・前後の同一性ではない"]
+    tests = result["tests"]
+    names = [t[0] for t in tests] if all(isinstance(t, list) and len(t) == 2 for t in tests) else None
+    n = 0 if names is None else len(names)
+    if not (names and len(set(names)) == n and all(o == "passed" for _x, o in tests)
+            and result["counts"] == {"passed": n, "failed": 0, "skipped": 0, "error": 0}
+            and result["names_sha256"] == names_digest(names) == claim["collected_sha256"]
+            and claim["collected_count"] == n
+            and (kind != "study3_seeds" or (set(names) == rc.EXPECTED_NAMES and n == rc.EXPECTED_COUNT))):
+        problems.append(f"{label} の名前ごとの結末が、走らせる前に集めた名前と同じ数・同じ集合の全件 passed ではない")
+    return problems
+
+
+def contract_problems(approval: dict, git: Git, head: str) -> list[str]:
+    """OP1：承認の記録の contract_tests を、決めた三つの組として照らす（#228 の審査 6331820300 の B・6335261217 の 1・2）。
+
+    ① suite（既存の AS1・AS2b・0039〜0042 の契約テスト。旧い技術用の合成の seed を使う ＋ 関門と ③ の seed を使わないテスト）と
+    ② study3_seeds（③ の合成の seed 53 件）：それぞれ別の明示の GO の後に run_study3_contract.py で一度だけ走らせ、正本の札に
+       確定した記録を、独立の受理の審査の後に承認の記録から参照する（run_group_problems）。段の実行の時は、確定した記録と
+       ファイルの同一性だけを照らし、テストの名前を集め直さない（集める子のプロセスを段の監督の外に出さない）
     ③ gate_seeds（#222 の 54 件）：走らせ直さず、受理の審査の URL と走らせた commit を示し、54 件が確かめた K4 の runtime・
        seed のテスト・照合のファイルが測定の commit と同じこと（GATE_SEEDS_SAME_FILES）と、測定の commit の関門の道具が、受理
        した関門の実行の札の道具と同じことで再利用する（既定の名前・数）
@@ -298,62 +378,11 @@ def contract_problems(approval: dict, git: Git, head: str, collect: Callable[[li
     if not isinstance(rec, dict) or set(rec) != CONTRACT_KEYS:
         return ["contract_tests（OP1）の組"]
     problems = []
-    commit = approval.get("measurement_commit")
-    suite, s3, gs = rec["suite"], rec["study3_seeds"], rec["gate_seeds"]
+    commit = str(approval.get("measurement_commit"))
+    gs = rec["gate_seeds"]
     try:
-        # ① suite
-        if not isinstance(suite, dict) or set(suite) != SUITE_KEYS:
-            problems.append("OP1 suite の欄")
-        else:
-            names = collect(list(CONTRACT_SUITE))
-            n = suite["count"]
-            if suite["commit"] != commit:
-                problems.append("OP1 suite を走らせた commit が測定の commit と違う")
-            if suite["command"] != _load("run_study3_contract_for_suite", HERE / "run_study3_contract.py").command_form(
-                    list(CONTRACT_SUITE), seeds=False):
-                problems.append("OP1 suite の命令が、決めた命令と違う")
-            if suite["test_files"] != list(CONTRACT_SUITE):
-                problems.append("OP1 suite のテストのファイルの組が違う")
-            if not isinstance(commit, str) or suite["files_sha256"] != {f: _sha_at(git, commit, f) for f in CONTRACT_SUITE}:
-                problems.append("OP1 suite のファイルの SHA-256 が測定の commit のものと違う")
-            if names is None or suite["names_sha256"] != names_digest(names) or n != len(names):
-                problems.append("OP1 suite の名前・数が、いまの作業木で集め直した名前と違う")
-            if suite["counts"] != {"passed": n, "failed": 0, "skipped": 0, "error": 0} or suite["pytest_exit"] != 0 \
-                    or suite["complete"] is not True or suite["all_passed"] is not True or not isinstance(n, int) or n < 1:
-                problems.append("OP1 suite が、全件 passed・終了の値 0・完全ではない")
-        # ② study3_seeds
-        if not isinstance(s3, dict) or set(s3) != STUDY3_SEEDS_KEYS:
-            problems.append("OP1 study3_seeds の欄")
-        else:
-            rc = _load("run_study3_contract_for_op1", HERE / "run_study3_contract.py")
-            if not (G.GO_URL.match(str(s3["go"])) and G.GO_URL.match(str(s3["acceptance"]))):
-                problems.append("OP1 study3_seeds の GO・受理の審査の URL の形")
-            if s3["claim_digest"] != contract_claim_digest(str(s3["go"])):
-                problems.append("OP1 study3_seeds の札の名が GO と結び付いていない")
-            run_commit = s3["run_commit"]
-            tip = git.remote_refs(f"{CLAIM_REF_PREFIX}/contract").get(f"{CLAIM_REF_PREFIX}/contract/{s3['claim_digest']}")
-            if not _commit_ok(git, run_commit, head):
-                problems.append("OP1 study3_seeds を走らせた commit が main の祖先でない")
-            elif not _same_files(git, run_commit, str(commit), (*TOOL_FILES, STUDY3_SEED_MODULE)):
-                problems.append("OP1 study3_seeds を走らせた commit と測定の commit で、③ の道具か seed のテストが違う")
-            if tip is None or tip != s3["result_commit"]:
-                problems.append("OP1 study3_seeds の正本の契約の札の先端が、記録の結果の commit と違う")
-            else:
-                claim_c = _parents(git, tip)
-                claim = _blob_json(git, claim_c[0], "claim.json") if len(claim_c) == 1 else None
-                result = _blob_json(git, tip, "result.json")
-                if not (len(claim_c) == 1 and _parents(git, claim_c[0]) == [run_commit] and isinstance(claim, dict)
-                        and claim.get("go") == s3["go"] and claim.get("commit") == run_commit):
-                    problems.append("OP1 study3_seeds の正本の札の中身・親子")
-                want = {"passed": rc.EXPECTED_COUNT, "failed": 0, "skipped": 0, "error": 0}
-                if not (isinstance(result, dict) and set(result) == CONTRACT_RESULT_KEYS and result["commit"] == run_commit
-                        and result["command"] == rc.command_form([STUDY3_SEED_MODULE], seeds=True)
-                        and result["go"] == s3["go"] and result["complete"] is True and result["all_passed"] is True
-                        and result["pytest_exit"] == 0 and result["counts"] == want
-                        and result["names_sha256"] == names_digest(rc.EXPECTED_NAMES)
-                        and result["names_outside_the_default"] == 0 and result["identity_unchanged"] is True):
-                    problems.append("OP1 study3_seeds の正本の結果が、完全・全件 passed・既定の名前ではない")
-        # ③ gate_seeds
+        problems += run_group_problems("suite", rec["suite"], git, head, commit)
+        problems += run_group_problems("study3_seeds", rec["study3_seeds"], git, head, commit)
         if not isinstance(gs, dict) or set(gs) != GATE_SEEDS_KEYS:
             problems.append("OP1 gate_seeds の欄")
         else:
@@ -364,21 +393,20 @@ def contract_problems(approval: dict, git: Git, head: str, collect: Callable[[li
                 problems.append("OP1 gate_seeds の名前・数が既定の 54 件と違う")
             if not _commit_ok(git, gs["run_commit"], head):
                 problems.append("OP1 gate_seeds を走らせた commit が main の祖先でない")
-            elif not _same_files(git, gs["run_commit"], str(commit),
+            elif not _same_files(git, gs["run_commit"], commit,
                                  (*GATE_SEEDS_SAME_FILES, *(r for r, _d in G.CHECKED_FILES.values()))):
                 problems.append("OP1 gate_seeds を走らせた commit と測定の commit で、K4 の runtime・seed のテスト・宣言が違う")
             gate_claim = git.show("HEAD", f"{ATTEMPTS_REL}/{G.claim_name('gate', G.CHECKED_FILES['declaration'][1])}")
             if gate_claim is None or json.loads(gate_claim).get("tool_files") != \
-                    {rel: _sha_at(git, str(commit), rel) for rel in G.TOOL_FILES}:
+                    {rel: _sha_at(git, commit, rel) for rel in G.TOOL_FILES}:
                 problems.append("OP1 gate_seeds：測定の commit の関門の道具が、受理した関門の実行の札の道具と違う")
-    except (KeyError, TypeError, ValueError, AttributeError, AttemptRefused):
+    except (KeyError, TypeError, ValueError, AttributeError, IndexError, AttemptRefused):
         problems.append("OP1 の記録の形")
     return problems
 
 
 def check_approval(approval: dict, *, step: str, digest: str, files: dict[str, str], tools: dict[str, str],
-                   environment: dict[str, str], seeds: range, git: Git, head: str,
-                   collect: Callable[[list[str]], list[str] | None]) -> list[str]:
+                   environment: dict[str, str], seeds: range, git: Git, head: str) -> list[str]:
     """承認の記録を照合し、合わない欄の名前を返す（関門の check_approval の形に、事前登録・monitor・OP1・先行段の受理を足した）。"""
     problems = []
     if approval.get("step") != step:
@@ -418,7 +446,7 @@ def check_approval(approval: dict, *, step: str, digest: str, files: dict[str, s
             not isinstance(v, dict) or set(v) != {"review", "external_sha256"} or not G.GO_URL.match(str(v["review"]))
             for v in acc.values()):
         problems.append("prior_acceptance（前の段の結果の独立の受理の審査と外部の受理の記録）")
-    problems += contract_problems(approval, git, head, collect)
+    problems += contract_problems(approval, git, head)
     return problems
 
 
@@ -439,7 +467,7 @@ def external_problems(ext, *, step: str, digest: str, claim_bytes: bytes, record
             and all(v is True for v in ext["checks"].values())
             and isinstance(ext["limits_within"], dict) and set(ext["limits_within"]) == set(EXTERNAL_LIMITS)
             and all(v is True for v in ext["limits_within"].values())
-            and isinstance(ext["supervision"], dict) and ext["supervision"]
+            and isinstance(ext["supervision"], dict) and set(ext["supervision"]) == EXTERNAL_SUPERVISION
             and all(v is True for v in ext["supervision"].values())
             and ext["sealed_sha256_recomputed_matches"] is True):
         problems.append(f"{step} の外部の受理の確認・上限・監督の真偽が、すべて真ではない")
@@ -447,7 +475,8 @@ def external_problems(ext, *, step: str, digest: str, claim_bytes: bytes, record
             and set(ext["local_record_sha256"]) == set(names)
             and ext["local_record_sha256"][claim_name(step, digest)] == hashlib.sha256(claim_bytes).hexdigest()):
         problems.append(f"{step} の外部の受理の手元の記録の名前・札の SHA-256")
-    if tip is None or ext["canonical_claim_tip"] != tip or tip != record.get("shared_attempt_commit") \
+    if tip is None or ext["canonical_state"] != "present" or ext["canonical_claim_tip"] != tip \
+            or tip != record.get("shared_attempt_commit") \
             or ext["canonical_tip_tree"] != ["attempt.completed.json", "claim.json"]:
         problems.append(f"{step} の外部の受理の正本の札の先端・木")
     if not (isinstance(ext["external_json_sha256"], str) and re.fullmatch(r"[0-9a-f]{64}", ext["external_json_sha256"])):
@@ -858,19 +887,6 @@ def run_worker_monitored(step, decl, fixed, seeds, sealed, ctx: "Context", prep_
 
 # ---- 走らせる段（supervisor） -----------------------------------------------------------------------------------
 
-def collect_suite_names(root: Path, files: list[str]) -> list[str] | None:
-    """OP1 の照合のために、決めた環境の子の pytest で名前だけを集める（--collect-only。テストを走らせない・seed を使わない）。
-    出力は作業木の外の一時の場所に向け、終わったら消す（関門の口 run_contract_seeds.collect_names を使う）。"""
-    import shutil
-    import tempfile
-    rg = _load("run_contract_seeds_for_collect", HERE / "run_contract_seeds.py")
-    tmp = Path(tempfile.mkdtemp(prefix="study3-collect-"))
-    try:
-        return rg.collect_names(root, files, {}, tmp)
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-
-
 @dataclass
 class Context:
     """走らせる段の部品。契約テストは、ここを差し替えて、seed に触れずに論理を確かめる（コマンドの口からは差し替えられない）。"""
@@ -884,7 +900,6 @@ class Context:
     load_tools: Callable = load_tools
     measure: Callable = measure_seed
     workers: dict = field(default_factory=lambda: dict(WORKERS))
-    collect: Callable[[Path, list[str]], list[str] | None] = collect_suite_names
     fetch: Callable[[Git], None] = fetch_claims
     gate_pass: Callable[[Git, dict], list[str]] = verify_gate_pass
     analysis_input: Path | None = None
@@ -962,7 +977,7 @@ def prepare(step: str, fixed: dict, digest: str, out_dir: Path, ctx: Context) ->
     prereg = json.loads((ctx.root / PREREG_REL).read_text(encoding="utf-8"))
     problems = ctx.gate_pass(ctx.git, prereg)
     problems += check_approval(approval, step=step, digest=digest, files=files, tools=tools, environment=environment,
-                               seeds=seeds, git=ctx.git, head=head, collect=lambda fs: ctx.collect(ctx.root, fs))
+                               seeds=seeds, git=ctx.git, head=head)
     main_record = None
     for prior in PRIOR[step]:
         found, record = verify_prior(ctx.git, digest, prior, approval, fixed)
@@ -1203,22 +1218,24 @@ def _finish(step, digest, status, public, sealed, ctx, claim_commit, ref, times,
 
 
 def publish_result(analysis_sealed: Path, dest: Path, fixed: dict, digest: str, ctx: Context) -> dict:
-    """解析の結果の本体の公開（#228 の審査 6331820300 の C。走らせる段とは別の明示の処理。seed・脳を使わない）。
+    """解析の結果の本体の公開（#228 の審査 6331820300 の C・6335261217 の 2。走らせる段とは別の明示の処理。seed・脳を使わない）。
 
-    解析の札・結末（final_check を除いた形）・外部の受理（accepted_completed）が、この checkout（正本の branch にある、変更の
-    ない HEAD）にあり、正本の札の先端と結び付くことを確かめ、封印の SHA-256 と結果の本体の SHA-256 が記録と同じときだけ、結果の
-    バイトをそのまま --out（作業木の外の、まだないファイル）に書く。結果を記録の PR に足して、独立の結果審査がまとめて受理する。
+    この checkout が正本の main と同じ（check_checkout：origin/main を取り直して HEAD と同じ、変更なし。未統合の branch からは
+    出さない）で、その main に解析の札・結末（final_check を除いた形）・外部の受理（accepted_completed）があり、正本の札の先端と
+    結び付くことを確かめる。外部の受理の記録が main にあることは、独立の結果の受理の後に統合されたことを意味する（Claude は
+    統合しない）。封印の SHA-256 と結果の本体の SHA-256 が記録と同じときだけ、書く直前に main を取り直して HEAD と外部の受理の
+    記録が変わっていないことを確かめてから、結果のバイトをそのまま --out（作業木の外の、まだないファイル）に書く。
     """
     files = G.check_files(ctx.root, ctx.checked_files)
     if files["preregistration"] != digest:
         raise DeclarationMismatch("事前登録のハッシュが、照合したファイルと違う")
     ctx.canonical(ctx.git)
-    ctx.git.check_clean_and_published()
+    head = ctx.git.check_checkout()
     ctx.fetch(ctx.git)
     approval, _sha = load_approval(ctx.git, "analysis")
-    problems, record, _raw = verify_completed(ctx.git, digest, "analysis", approval, fixed)
+    problems, record, raw_ext = verify_completed(ctx.git, digest, "analysis", approval, fixed)
     if problems:
-        raise AttemptRefused(f"解析の完了・外部の受理が確かめられない：{problems}")
+        raise AttemptRefused(f"解析の完了・外部の受理が main で確かめられない：{problems}")
     src = analysis_sealed
     root, out = ctx.root.resolve(), dest.resolve()
     if src.is_symlink() or not src.is_dir() or any(p.is_symlink() or not p.is_file() for p in src.iterdir()):
@@ -1231,6 +1248,9 @@ def publish_result(analysis_sealed: Path, dest: Path, fixed: dict, digest: str, 
     sha = hashlib.sha256(blob).hexdigest()
     if sha != record["public"]["result_sha256"]:
         raise AttemptRefused("結果の本体の SHA-256 が、正本の解析の結末と違う")
+    if ctx.git.check_checkout() != head or \
+            ctx.git.show("HEAD", f"{ATTEMPTS_REL}/{external_name('analysis', digest)}") != raw_ext:
+        raise AttemptRefused("書く直前に、正本の main か外部の受理の記録が変わった")
     G.write_exclusive(out, blob)
     return {"prereg_sha256": digest, "status": "published", "result_sha256": sha}
 

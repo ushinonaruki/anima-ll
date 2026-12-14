@@ -6,8 +6,9 @@ gate.py の scan_seed_mentions（study3.py が札の前に行う）。ChatGPT �
 
 守ること
 - 読むのは、許した根（--allowed-root：公開の記録・技術の要約・既知の文書の場所）の中の、先に決めた対象（--target）の中の
-  通常のファイルだけ。対象が許した根の外、対象か祖先のどれかが symlink（実の道と絶対の道が違う）、除外の場所の中のどれかなら、
-  何も読まずに止める
+  通常のファイルだけ。走査の前に、許した根と対象の判断をすべて確かめ、許した根が実のディレクトリでない・symlink を含む・除外の
+  場所の中、対象が許した根の外・対象か祖先のどれかが symlink（実の道と絶対の道が違う）・除外の場所の中・ない、のどれか一つでも
+  あれば、ほかの正当な対象も含めて何も読まずに止める
 - symlink はたどらない（ファイルもディレクトリも、symlink なら読まずに数える）。名前で除く場所（封印 sealed・.git・
   __pycache__・資格情報の場所）と、--exclude-root の場所（実行の場所・封印を持つ出力の場所など。実の道でも照らす）には入らない
 - 開く前に、ファイルごとに、祖先を含めて symlink がないこと（実の道 ＝ 絶対の道）、実の道が除外の中でないこと、別名がないこと
@@ -58,21 +59,24 @@ def scan(first: int, last: int, targets: list[Path], exclude_roots: list[Path], 
               "excluded_dirs": 0, "aliased": 0}
     matches: dict[str, set[int]] = {}
     stopped = []
+    # 走査の前に、許した根・対象の判断をすべて確かめる。一つでも不正なら、ほかの正当な対象も読まずに止める
     for a in allowed:
-        if _real(a) != a or any(part in EXCLUDED_NAMES for part in a.parts) or _inside(a, excluded_real):
-            stopped.append(f"許した根が symlink を含むか除外の場所の中：{a}")
+        if _real(a) != a or any(part in EXCLUDED_NAMES for part in a.parts) or _inside(a, excluded_real) \
+                or not (a.is_dir() or (allowed_roots is None and a.is_file())):
+            stopped.append(f"許した根が実のディレクトリでないか、symlink を含むか、除外の場所の中：{a}")
+    valid = []
     for t in targets:
         target = Path(os.path.abspath(t))
         if not _inside(target, allowed):
             stopped.append(f"対象が許した根の外：{target}")
-            continue
-        if target.is_symlink() or _real(target) != target or _inside(target, excluded_real) \
+        elif target.is_symlink() or _real(target) != target or _inside(target, excluded_real) \
                 or any(p in EXCLUDED_NAMES for p in target.parts):
             stopped.append(f"対象か祖先が symlink、または除外の場所の中：{target}")
-            continue
-        if not target.exists():
+        elif not target.exists():
             stopped.append(f"対象がない：{target}")
-            continue
+        else:
+            valid.append(target)
+    for target in ([] if stopped else valid):
         device = os.lstat(target).st_dev
         walker = [(str(target.parent), [], [target.name])] if target.is_file() else \
             os.walk(target, followlinks=False, onerror=lambda e: stopped.append(f"一覧を読めない：{e.filename}"))

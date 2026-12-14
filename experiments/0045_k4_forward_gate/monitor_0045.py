@@ -59,6 +59,11 @@ BOUNDARIES = (1, 2)                        # 封印の個体の記録の数：1 
 STATUSES = ("completed", "invalid", "failed", "unconfirmed")
 V1_UNLIMITED = 1 << 62                     # v1 の上限はこれ以上なら上限なし（9223372036854771712 など）
 EXIT_CLEAN, EXIT_REFUSED, EXIT_NOT_CLEAN, EXIT_MONITOR_ERROR = 0, 2, 3, 4
+STOP_WAIT_SECONDS = 10.0                   # 止めた後に直接の子の終わりを待つ上限（越えたら未確定として記録し、待ち続けない）
+# 固定の 1 GB の範囲のうち、計り終えた後に書くものの予約（実測で照らす）：monitor の external.json と、受理の出力
+RECORD_RESERVE_BYTES = 1_000_000
+ACCEPT_RESERVE_BYTES = 1_000_000
+ATTEMPTS = f"{EXP}/attempts"
 
 # 終わりに null であってはいけない値（monitor_verdict）
 FINAL_KEYS = ("exit_code", "wall_seconds_to_exit", "ru_maxrss_bytes_tree", "max_process_hwm_bytes",
@@ -70,10 +75,14 @@ LIMIT_KEYS = ("per_process", "total", "wall", "disk", "monitor")
 OUTCOME_CLASSES = ("not_started", "refused_before_claim", "accepted_completed", "not_accepted", "invalid", "failed",
                    "unconfirmed", "monitor_abnormal")
 SUPERVISION_KEYS = ("monitor_exit_clean", "monitor_stdout_empty", "monitor_stderr_empty", "external_record_present",
-                    "remnants_external_zero", "monitor_verdict_clean")
+                    "remnants_external_readable", "remnants_external_zero", "monitor_verdict_clean")
+# 受理の時の残りのプロセスの確かめ：読めた残り 0 かつ読めなかった 0 → 成立（readable 真・zero 真）、読めなかったものがある・
+# 対象のセッションが分からない → 確認不能（readable 偽）、残りがある → 不成立（zero 偽）。どれも成立でなければ受理しない
+CANONICAL_STATES = ("present", "absent", "unknown")   # 正本の札：ある・ない・取得できない（取得できないのを「ない」にしない）
 ACCEPT_CHECKS = {
-    "C1": "監督：supervision の真偽がすべて真、started が真、道具の終了の値 0、stopped_by_monitor が null、終了後に残った"
-          "プロセスが 0（leftover_after_exit と remaining_after_leftover_stop）",
+    "C1": "監督：supervision の真偽がすべて真（受理の時の残りのプロセスが、読めなかったもの 0 で残り 0）、started が真、道具の"
+          "終了の値 0、stopped_by_monitor が null、直接の子の終わりを確かめた（child_stopped）、終了後に残ったプロセスが 0"
+          "（leftover_after_exit と remaining_after_leftover_stop）",
     "C2": "出力の区分：道具の stdout が json_status_completed、stderr が empty",
     "C3": "同一性：external.json の repo_head が手元の札の head、approval_sha256 がその head の承認の記録の SHA-256 で札の "
           "approval_sha256 と同じ、monitor_sha256 が承認の記録の monitor_sha256 と同じ、command が決めた起動の命令",
@@ -94,7 +103,10 @@ LIMIT_RULES = {
                    " ≤ 各プロセスの上限",
     "total": "max(final_check.peak_rss_bytes_total, max_session_rss_sum_bytes) ＋ monitor_self_maxrss_bytes ≤ 全プロセスの和の上限",
     "wall": "wall_seconds_to_exit ≤ 段の時間の上限",
-    "disk": "disk_total_bytes（--out・--record・解析の --input の和）≤ 記録の上限、sealed_dir_bytes ≤ 記録の上限（どちらも null でない）",
+    "disk": "monitor の終わり：disk_total_bytes（--out・--record・手元の attempts・解析の --input の和）＋ RECORD_RESERVE_BYTES"
+            "（後に書く external.json の予約）≤ 記録の上限、sealed_dir_bytes ≤ 記録の上限（どちらも null でない）。受理の時："
+            "同じ範囲を計り直した和（external.json を含む）＋ monitor の stdout・stderr の大きさ ＋ ACCEPT_RESERVE_BYTES"
+            "（受理の出力の予約。書く前に実際の大きさが予約の中と確かめる）≤ 記録の上限",
     "monitor": "stopped_by_monitor が null で、monitor_verdict が clean",
 }
 RECORDS_FOR_MAIN = {   # 分類 → main に置く記録（ないものは補わない）
@@ -402,20 +414,22 @@ def tree_bytes(path: Path) -> int | None:
     return None if errors else total
 
 
-def scope_bytes(path: Path) -> int | None:
-    """決めた範囲の一つの場所の大きさ。まだない場所は 0。実のディレクトリでない・読めないなら None。"""
+def scope_bytes(path: Path, required: bool = False) -> int | None:
+    """決めた範囲の一つの場所の大きさ。まだない場所は、なくてよいとき（required が偽：起動の前に作られていない --out など）
+    だけ 0。あるはずの場所がない・実のディレクトリでない・読めないなら None（0 と扱わない）。"""
     if not os.path.lexists(path):
-        return 0
+        return None if required else 0
     if path.is_symlink() or not path.is_dir():
         return None
     return tree_bytes(path)
 
 
-def disk_total(paths: list[Path]) -> int | None:
-    """固定の範囲（--out・--record・解析の --input）の大きさの和。どれかが読めなければ None。"""
+def disk_total(paths: list[Path], required: set[Path] | frozenset[Path] = frozenset()) -> int | None:
+    """固定の範囲（--out・--record・手元の attempts・解析の --input）の大きさの和。どれかが読めない・あるはずの場所が
+    消えたなら None。"""
     total = 0
     for p in paths:
-        b = scope_bytes(p)
+        b = scope_bytes(p, p in required)
         if b is None:
             return None
         total += b
@@ -504,7 +518,8 @@ def monitor_limits_within(r: dict, limits: dict, final_check: dict | None = None
         "total": all(_num(x) for x in tot) and _num(own) and max(tot) + own <= limits["total_bytes"],
         "wall": _num(r.get("wall_seconds_to_exit")) and r["wall_seconds_to_exit"] <= limits["deadline_seconds"],
         "disk": _num(r.get("disk_total_bytes")) and _num(r.get("sealed_dir_bytes"))
-                and r["disk_total_bytes"] <= limits["disk_bytes"] and r["sealed_dir_bytes"] <= limits["disk_bytes"],
+                and r["disk_total_bytes"] + RECORD_RESERVE_BYTES <= limits["disk_bytes"]
+                and r["sealed_dir_bytes"] <= limits["disk_bytes"],
         "monitor": r.get("stopped_by_monitor") is None and (verdict is None or verdict.get("clean") is True),
     }
 
@@ -529,6 +544,8 @@ def monitor_verdict(r: dict, limits: dict) -> dict:
             problems.append(f"processes_{key}")
     if r.get("identity_unknown") is not False:
         problems.append("identity_unknown")
+    if r.get("child_stopped") is not True:
+        problems.append("child_not_stopped")             # 直接の子の終わりを有限の時間の中で確かめられなかった
     within = monitor_limits_within({**r, "monitor_verdict": None}, limits)
     problems += [f"limit_{k}" for k in ("per_process", "total", "wall", "disk") if within[k] is not True]
     return {"clean": not problems, "problems": problems}
@@ -566,7 +583,7 @@ def run(argv: list[str] | None = None) -> int:
     os.chmod(record, 0o700)
     limits = limits_of(json.loads((repo / FIXED).read_text(encoding="utf-8")), args.step)
     command = tool_command(repo, args.step, out, inp, not args.no_execute)
-    scopes = [out, record] + ([inp] if inp is not None else [])
+    scopes = [out, record, repo / ATTEMPTS] + ([inp] if inp is not None else [])
     cgroup = effective_cgroup()
     result = {
         "monitor": "monitor_0045 (study3 common v2)", "monitor_sha256": sha256_bytes(Path(__file__).resolve()),
@@ -611,6 +628,39 @@ def _same_cgroup(pid: int) -> bool | None:
         return None
 
 
+def _open_child(pid: int) -> int | None:
+    """起動した直接の子の pidfd（まだ wait していない自分の子なので、pid の使い回しはない）。開けなければ None。"""
+    try:
+        return os.pidfd_open(pid) if hasattr(os, "pidfd_open") else None
+    except OSError:
+        return None
+
+
+def _kill_child(fd: int | None) -> bool:
+    """直接の子だけに、その pidfd で SIGKILL を送る（同一性は pidfd が保つ）。送れたか、もう終わっていれば真。"""
+    if fd is None or not hasattr(signal, "pidfd_send_signal"):
+        return False
+    try:
+        signal.pidfd_send_signal(fd, signal.SIGKILL)
+        return True
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+
+
+def _reap(pid: int, seconds: float):
+    """直接の子の終わりを、有限の時間だけ待つ。終わったら (status, usage)、待ちきれなければ None（待ち続けない）。"""
+    deadline = time.monotonic() + seconds
+    while True:
+        got, status, usage = os.wait4(pid, os.WNOHANG)
+        if got == pid:
+            return status, usage
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(0.02)
+
+
 def _supervise(result: dict, command: list[str], repo: Path, out: Path, record: Path, scopes: list[Path],
                limits: dict, step: str) -> int:
     started_at, t0 = now(), time.monotonic()
@@ -618,57 +668,73 @@ def _supervise(result: dict, command: list[str], repo: Path, out: Path, record: 
     worker_first_rss, seen_names, stopped_reason = None, set(), None
     stop = {"found_or_stopped": 0, "remaining": 0, "unreadable": 0, "identity_unknown": False}
     boundaries = {}
+    optional = {out, out / "sealed"}                         # 起動の前にはないもの。一度あれば、その後はあるはず
+    required = {p for p in scopes if p not in optional}
+    status = usage = None
+    child_stopped = True
     with open(record / "tool_stdout.txt", "xb") as stdout, open(record / "tool_stderr.txt", "xb") as stderr:
         proc = subprocess.Popen(command, cwd=repo, stdout=stdout, stderr=stderr, start_new_session=True)
+        child_fd = _open_child(proc.pid)
         sid, born = proc.pid, start_time(proc.pid)
         result["session"] = {"sid": sid, "born": born}
         child_cgroup_same = _same_cgroup(sid)              # すぐ終わる子でも、起動の直後に一度読む
-        while True:
-            pid, status, usage = os.wait4(proc.pid, os.WNOHANG)
-            if pid == proc.pid:
-                break
-            procs, unreadable = session_processes(sid, born)
-            samples += 1
-            if child_cgroup_same is None:
-                child_cgroup_same = _same_cgroup(sid)
-            try:
-                own = self_rss()
-            except OSError:
-                own, unreadable = 0, unreadable + 1
-            total = sum(p["rss"] for p in procs)
-            peak_sum, peak_count = max(peak_sum, total), max(peak_count, len(procs))
-            peak_hwm = max([peak_hwm] + [p["hwm"] for p in procs])
-            seen_names |= {p["comm"] for p in procs}
-            workers = [p for p in procs if p["pid"] != sid and p["comm"].startswith("python")]
-            if workers and worker_first_rss is None:
-                worker_first_rss = max(p["rss"] for p in workers)
-            count = individual_count(out / "sealed")
-            for b in BOUNDARIES:
-                if count is not None and count >= b and b not in boundaries:
-                    boundaries[b] = {"sample": samples, "exact": count == b, "worker": bool(workers),
-                                     "worker_rss_bytes": max((p["rss"] for p in workers), default=None),
-                                     "session_rss_sum_bytes": total}
-            elapsed = time.monotonic() - t0
-            disk = disk_total(scopes) if samples % DISK_EVERY_POLLS == 0 else 0
-            if born is None:
-                stopped_reason = "identity_unknown"
-            elif elapsed > limits["deadline_seconds"]:
-                stopped_reason = "deadline"
-            elif unreadable:
-                stopped_reason = "proc_unreadable"
-            elif peak_hwm > limits["per_process_bytes"] or own > limits["per_process_bytes"]:
-                stopped_reason = "per_process_rss"
-            elif total + own > limits["total_bytes"]:
-                stopped_reason = "total_rss"
-            elif disk is None:
-                stopped_reason = "disk_unreadable"
-            elif disk > limits["disk_bytes"]:
-                stopped_reason = "disk"
-            if stopped_reason:
-                stop = stop_session(sid, born)
-                _pid, status, usage = os.wait4(proc.pid, 0)
-                break
-            time.sleep(POLL_SECONDS)
+        try:
+            while True:
+                pid, status, usage = os.wait4(proc.pid, os.WNOHANG)
+                if pid == proc.pid:
+                    break
+                procs, unreadable = session_processes(sid, born)
+                samples += 1
+                if child_cgroup_same is None:
+                    child_cgroup_same = _same_cgroup(sid)
+                try:
+                    own = self_rss()
+                except OSError:
+                    own, unreadable = 0, unreadable + 1
+                total = sum(p["rss"] for p in procs)
+                peak_sum, peak_count = max(peak_sum, total), max(peak_count, len(procs))
+                peak_hwm = max([peak_hwm] + [p["hwm"] for p in procs])
+                seen_names |= {p["comm"] for p in procs}
+                workers = [p for p in procs if p["pid"] != sid and p["comm"].startswith("python")]
+                if workers and worker_first_rss is None:
+                    worker_first_rss = max(p["rss"] for p in workers)
+                count = individual_count(out / "sealed")
+                for b in BOUNDARIES:
+                    if count is not None and count >= b and b not in boundaries:
+                        boundaries[b] = {"sample": samples, "exact": count == b, "worker": bool(workers),
+                                         "worker_rss_bytes": max((p["rss"] for p in workers), default=None),
+                                         "session_rss_sum_bytes": total}
+                elapsed = time.monotonic() - t0
+                required |= {p for p in optional if os.path.lexists(p)}
+                disk = disk_total(scopes, required) if samples % DISK_EVERY_POLLS == 0 else 0
+                if born is None or child_fd is None:
+                    stopped_reason = "identity_unknown"
+                elif elapsed > limits["deadline_seconds"]:
+                    stopped_reason = "deadline"
+                elif unreadable:
+                    stopped_reason = "proc_unreadable"
+                elif peak_hwm > limits["per_process_bytes"] or own > limits["per_process_bytes"]:
+                    stopped_reason = "per_process_rss"
+                elif total + own > limits["total_bytes"]:
+                    stopped_reason = "total_rss"
+                elif disk is None:
+                    stopped_reason = "disk_unreadable"
+                elif disk + RECORD_RESERVE_BYTES > limits["disk_bytes"]:
+                    stopped_reason = "disk"
+                if stopped_reason:
+                    killed = _kill_child(child_fd)                   # 直接の子：pidfd で同一性を保ったまま
+                    stop = stop_session(sid, born)                   # 群れ：同一性を確かめられたものだけ
+                    reaped = _reap(proc.pid, STOP_WAIT_SECONDS)      # 無期限に待たない
+                    if reaped is None:
+                        child_stopped, status, usage = False, None, None
+                    else:
+                        status, usage = reaped
+                    stop["child_signalled"] = killed
+                    break
+                time.sleep(POLL_SECONDS)
+        finally:
+            if child_fd is not None:
+                os.close(child_fd)
     wall = time.monotonic() - t0
     ended_at = now()
     leftover = stop_session(sid, born)
@@ -683,18 +749,22 @@ def _supervise(result: dict, command: list[str], repo: Path, out: Path, record: 
         elif not (boundaries[1]["worker"] and boundaries[2]["worker"]):
             pair_problem = "no_worker"
     after = effective_cgroup()
+    required |= {p for p in optional if os.path.lexists(p)}
     result.update({
         "started": True, "started_at": started_at, "ended_at": ended_at,
-        "exit_code": os.waitstatus_to_exitcode(status), "stopped_by_monitor": stopped_reason,
+        "exit_code": None if status is None else os.waitstatus_to_exitcode(status),
+        "stopped_by_monitor": stopped_reason, "child_stopped": child_stopped,
+        "child_signalled": stop.get("child_signalled"),
         "stopped_processes": stop["found_or_stopped"], "remaining_after_stop": stop["remaining"],
         "leftover_after_exit": leftover["found_or_stopped"], "remaining_after_leftover_stop": leftover["remaining"],
         "unreadable_at_stop": stop["unreadable"] + leftover["unreadable"],
-        "identity_unknown": bool(stop["identity_unknown"] or leftover["identity_unknown"]),
+        "identity_unknown": bool(stop["identity_unknown"] or leftover["identity_unknown"] or born is None),
         "child_cgroup_same_as_monitor": child_cgroup_same,
         "oom_kills_after": oom_kills(after), "cgroup_after_readable": after["readable"],
         "wall_seconds_to_exit": wall,
-        "ru_maxrss_bytes_tree": usage.ru_maxrss * 1024,
-        "cpu_user_seconds": usage.ru_utime, "cpu_system_seconds": usage.ru_stime,
+        "ru_maxrss_bytes_tree": None if usage is None else usage.ru_maxrss * 1024,
+        "cpu_user_seconds": None if usage is None else usage.ru_utime,
+        "cpu_system_seconds": None if usage is None else usage.ru_stime,
         "poll_seconds": POLL_SECONDS, "samples": samples,
         "max_session_rss_sum_bytes": peak_sum, "max_process_hwm_bytes": peak_hwm, "max_session_processes": peak_count,
         "process_names": sorted(seen_names),
@@ -705,11 +775,17 @@ def _supervise(result: dict, command: list[str], repo: Path, out: Path, record: 
                                 for b in BOUNDARIES} if step != "analysis" and pair_problem is None else None),
         "tool_stdout_category": stream_category(record / "tool_stdout.txt", "stdout"),
         "tool_stderr_category": stream_category(record / "tool_stderr.txt", "stderr"),
-        "out_dir_bytes": scope_bytes(out), "sealed_dir_bytes": scope_bytes(out / "sealed"),
-        "record_dir_bytes": scope_bytes(record), "disk_total_bytes": disk_total(scopes),
+        "out_dir_bytes": scope_bytes(out, out in required),
+        "sealed_dir_bytes": scope_bytes(out / "sealed", out / "sealed" in required),
+        "record_dir_bytes": scope_bytes(record, True), "disk_total_bytes": disk_total(scopes, required),
+        "record_reserve_bytes": RECORD_RESERVE_BYTES,
         "monitor_self_maxrss_bytes": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024,
     })
     result["monitor_verdict"] = monitor_verdict(result, limits)
+    data = (json.dumps(result, ensure_ascii=False, indent=1, sort_keys=True) + "\n").encode("utf-8")
+    if len(data) > RECORD_RESERVE_BYTES:                       # 予約を越える記録は書けない：clean にしない
+        result["monitor_verdict"] = {"clean": False, "problems": result["monitor_verdict"]["problems"]
+                                     + ["record_over_reserve"]}
     write_record(record, result)
     return EXIT_CLEAN if result["monitor_verdict"]["clean"] else EXIT_NOT_CLEAN
 
@@ -755,14 +831,19 @@ def acceptance(*, repo: Path, step: str, record: Path, out: Path, inp: Path | No
     session = (ext or {}).get("session") if ext_ok else None
     if remnants is None:
         def remnants(sid, born):
-            return len(session_processes(sid, born)[0]) if born is not None else None
+            if born is None:
+                return None                                    # 対象のセッションの同一性が分からない：確認不能
+            procs, unreadable = session_processes(sid, born)
+            return len(procs), unreadable
     left = remnants(session["sid"], session["born"]) if isinstance(session, dict) and session.get("sid") else None
+    readable = isinstance(left, tuple) and len(left) == 2 and left[1] == 0
     supervision = {
         "monitor_exit_clean": monitor_exit == EXIT_CLEAN,
         "monitor_stdout_empty": _empty(monitor_stdout) is True,
         "monitor_stderr_empty": _empty(monitor_stderr) is True,
         "external_record_present": ext_ok,
-        "remnants_external_zero": left == 0,
+        "remnants_external_readable": readable,                # 読めなかったもの 0（確認できた）
+        "remnants_external_zero": readable and left[0] == 0,   # 読めたうえで残り 0（確認成立）
         "monitor_verdict_clean": ext_ok and (ext.get("monitor_verdict") or {}).get("clean") is True,
     }
     # 手元の記録・正本の札
@@ -773,8 +854,9 @@ def acceptance(*, repo: Path, step: str, record: Path, out: Path, inp: Path | No
         S3.fetch_claims(git)
         tip = git.remote_refs(S3.CLAIM_REF_PREFIX).get(S3.claim_ref(step, digest))
         tree = git.out("ls-tree", "--name-only", tip).split() if tip else None
-    except BaseException:                 # noqa: BLE001 — 確かめられない
-        tip, tree = None, None
+        canonical = "present" if tip else "absent"
+    except BaseException:                 # noqa: BLE001 — 取得できない：「ない」にしない
+        tip, tree, canonical = None, None, "unknown"
     claim_n = S3.claim_name(step, digest)
     claim_raw = local_raw.get(claim_n)
     tool_exit = ext.get("exit_code") if ext_ok else None
@@ -792,16 +874,20 @@ def acceptance(*, repo: Path, step: str, record: Path, out: Path, inp: Path | No
             sealed_matches = False
     checks = limits_within = failure = None
     base_ok = ext_ok and ext.get("stopped_by_monitor") is None and supervision["remnants_external_zero"] \
-        and supervision["monitor_stdout_empty"] and supervision["monitor_stderr_empty"]
+        and supervision["monitor_stdout_empty"] and supervision["monitor_stderr_empty"] and ext.get("child_stopped") is True
     if not ext_ok or monitor_exit not in (EXIT_CLEAN, EXIT_REFUSED, EXIT_NOT_CLEAN):
         cls = "monitor_abnormal"
     elif not ext["started"]:
         cls = "not_started"
-    elif tool_exit == 2 and tip is None and not local_names:
+    elif canonical == "unknown":
+        cls = "unconfirmed"                                    # 正本の札を確かめられない：札の前の拒否にも完了にもしない
+    elif tool_exit == 2 and canonical == "absent" and not local_names and base_ok:
         cls = "refused_before_claim"
     elif tool_status == "completed" and tool_exit == 0:
+        accept_disk = _accept_disk(repo, record, out, inp, monitor_stdout, monitor_stderr, S3, step)
         checks, limits_within = _completed_checks(S3, git, repo, step, digest, ext, record, out, inp, attempt,
-                                                  claim_raw, local_names, tip, tree, supervision, sealed_matches)
+                                                  claim_raw, local_names, tip, tree, supervision, sealed_matches,
+                                                  accept_disk)
         cls = "accepted_completed" if all(v is True for v in checks.values()) else "not_accepted"
     elif tool_status in ("invalid", "failed") and tool_exit == status_exit[tool_status] and base_ok \
             and tree == [f"attempt.{tool_status}.json", "claim.json"] and isinstance(attempt, dict) \
@@ -823,23 +909,49 @@ def acceptance(*, repo: Path, step: str, record: Path, out: Path, inp: Path | No
            "limits_within": limits_within, "supervision": supervision, "external": reportable,
            "external_json_sha256": sha256_bytes(ext_path) if ext_ok else None, "local_records": local_names,
            "local_record_sha256": {n: hashlib.sha256(b).hexdigest() for n, b in local_raw.items()},
-           "canonical_claim_tip": tip, "canonical_tip_tree": tree, "sealed_sha256_recomputed_matches": sealed_matches}
+           "canonical_state": canonical, "canonical_claim_tip": tip, "canonical_tip_tree": tree,
+           "sealed_sha256_recomputed_matches": sealed_matches}
     assert set(acc) == S3.EXTERNAL_KEYS
-    files: dict[str, bytes] = {}
-    for n in names_main:
-        if n == claim_n:
-            files[n] = local_raw[n]
-        elif RECORDS_FOR_MAIN[cls][1] == "attempt_as_written":
-            files[n] = local_raw[n]
-        else:
-            files[n] = G._json_bytes({k: v for k, v in json.loads(local_raw[n]).items() if k != "final_check"})
-    if RECORDS_FOR_MAIN[cls]:
-        files[S3.external_name(step, digest)] = G._json_bytes(acc)
+    files = _main_files(acc, names_main, claim_n, local_raw, cls, S3, step, digest)
+    size = len(G._json_bytes(acc)) + sum(len(b) for b in files.values())
+    if size > ACCEPT_RESERVE_BYTES and limits_within is not None:    # 受理の出力が予約を越える：上限の外として受理しない
+        limits_within = {**limits_within, "disk": False}
+        checks = {**checks, "C8": False}
+        acc |= {"limits_within": limits_within, "checks": checks, "outcome_class": "not_accepted", "accepted": False}
+        files = _main_files(acc, [n for n in names_main if n == claim_n], claim_n, local_raw, "not_accepted", S3,
+                            step, digest)
     return acc, files
 
 
+def _main_files(acc: dict, names_main: list[str], claim_n: str, local_raw: dict, cls: str, S3, step: str,
+                digest: str) -> dict[str, bytes]:
+    files: dict[str, bytes] = {}
+    for n in names_main:
+        if n == claim_n or RECORDS_FOR_MAIN[cls][1] == "attempt_as_written":
+            files[n] = local_raw[n]
+        else:
+            files[n] = S3.G._json_bytes({k: v for k, v in json.loads(local_raw[n]).items() if k != "final_check"})
+    if RECORDS_FOR_MAIN[cls]:
+        files[S3.external_name(step, digest)] = S3.G._json_bytes(acc)
+    return files
+
+
+def _accept_disk(repo: Path, record: Path, out: Path, inp: Path | None, monitor_stdout: Path | None,
+                 monitor_stderr: Path | None, S3, step: str) -> bool:
+    """受理の時に、固定の範囲を計り直す（external.json と道具の出力を含む）。monitor の stdout・stderr の大きさと、受理の
+    出力の予約を足して、記録の上限の中か。あるはずの場所がない・読めないなら偽。"""
+    limit = limits_of(json.loads((repo / FIXED).read_text(encoding="utf-8")), step)["disk_bytes"]
+    scopes = [out, record, repo / ATTEMPTS] + ([inp] if inp is not None else [])
+    total = disk_total(scopes, set(scopes))
+    try:
+        logs = sum(os.stat(p).st_size for p in (monitor_stdout, monitor_stderr) if p is not None)
+    except OSError:
+        return False
+    return total is not None and total + logs + ACCEPT_RESERVE_BYTES <= limit
+
+
 def _completed_checks(S3, git, repo, step, digest, ext, record, out, inp, attempt, claim_raw, local_names, tip, tree,
-                      supervision, sealed_matches) -> tuple[dict, dict]:
+                      supervision, sealed_matches, accept_disk: bool) -> tuple[dict, dict]:
     """完了のときの C1〜C8 と上限の真偽（ACCEPT_CHECKS・LIMIT_RULES）。確かめられないものは偽。"""
     G = S3.G
     fixed = json.loads((repo / FIXED).read_text(encoding="utf-8"))
@@ -848,7 +960,7 @@ def _completed_checks(S3, git, repo, step, digest, ext, record, out, inp, attemp
     c: dict[str, bool] = {}
     c["C1"] = all(v is True for v in supervision.values()) and ext.get("started") is True and \
         ext.get("exit_code") == 0 and ext.get("stopped_by_monitor") is None and ext.get("leftover_after_exit") == 0 \
-        and ext.get("remaining_after_leftover_stop") == 0
+        and ext.get("remaining_after_leftover_stop") == 0 and ext.get("child_stopped") is True
     c["C2"] = ext.get("tool_stdout_category") == "json_status_completed" and ext.get("tool_stderr_category") == "empty"
     try:
         claim = json.loads(claim_raw)
@@ -901,6 +1013,7 @@ def _completed_checks(S3, git, repo, step, digest, ext, record, out, inp, attemp
     except (TypeError, KeyError):
         c["C7"] = False
     within = monitor_limits_within(ext, limits, fc if isinstance(fc, dict) else {})
+    within["disk"] = within["disk"] and accept_disk
     c["C8"] = all(v is True for v in within.values())
     return c, within
 
