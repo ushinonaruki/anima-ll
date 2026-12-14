@@ -1,0 +1,12 @@
+{
+ "kind": "study3_seeds",
+ "go": "https://github.com/ushinonaruki/anima-ll/pull/228#pullrequestreview-6335687776",
+ "commit": "a706823d87e1c5ad890d1813c2081cd9492b8af5",
+ "test_files": [
+  "tests/integration/test_k4_study3_0045_seeds.py"
+ ],
+ "collected_sha256": "67ab88a708187415a9669e7ad9c1bda1eb2807d81b9ace503d332a11fcf85adf",
+ "collected_count": 53,
+ "identity_before_sha256": "9c06f280872487125330da806925adc3ca1c212b8ee24073bc118491d5b77578",
+ "claimed_at": "2026-12-14T17:27:08.282517+00:00"
+}
