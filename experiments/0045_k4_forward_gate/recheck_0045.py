@@ -20,10 +20,17 @@ zero_and_undefined_categories・required_descriptions・reporting_order、事前
   照らすときの許す違いは、この区間の端点だけで、絶対値 1e-9 まで。ほかの数はちょうど同じであることを求める
 - 分布（最小・四分位・最大）：固定の設計の form_0042_6_1 の定義どおり、標準のライブラリの statistics.quantiles（inclusive）
 
+順（recheck）：
+1. 記録の組が本番の seed とちょうど同じか（違えば、どの記録も読まない）
+2. 第一巡：全個体の記録・meta・来歴と、量に要る入力の最小の形（provenance・meta_problems）を確かめる。量は書き起こさない。
+   個体のファイルのバイトの SHA-256 を持つ
+3. 第二巡：第一巡が全件通ったときだけ、個体ごとに読み直し、バイトの SHA-256 が第一巡と同じことを確かめてから量を書き起こす
+4. 最後：全件の量がそろったときだけ、結果を組み立て直して解析の結果と照らす
+どこかで合わなければ、そこで止めて不一致に数え、照合をしない（recomputed は null）。壊れた記録（gzip・JSON・形）も例外に
+せず、その個体の問題として数える。
+
 照合（compare）：欄の組・列の長さ・葉の値まで、すべての欄で比べる。葉は型も比べる（真偽値と整数、整数と浮動小数を区別する）。
-返すのは、照らした数と、合わなかった欄の道と理由（値を返さない）。来歴の照合（記録の組・seed・段・事前登録の SHA-256・測定の
-commit・予定・境界の W と Σ・出生の Σ_0。走らせる口からは、meta の欄の組と、承認の記録の測定の commit・照合のファイル・道具）も、
-合わなければ不一致に数え、照合をしない。走らせる口は run_recheck_0045.py（RECHECK_TOOL.md）。
+返すのは、照らした数と、合わなかった欄の道と理由（値を返さない）。走らせる口は run_recheck_0045.py（RECHECK_TOOL.md）。
 
 記録は 1 個体ずつ読み、個体の量（小さな要約）だけを残して手放す（全記録を持ち続けない。資源の上限 2 GiB・4 GiB の中で）。
 """
@@ -34,6 +41,7 @@ import json
 import math
 import statistics
 import struct
+import zlib
 from collections import Counter
 from fractions import Fraction
 from pathlib import Path
@@ -59,6 +67,7 @@ BODIES = tuple(f"B_{g}_{c}" for g in GROUPS for c in RULES)
 RERUNS = tuple(f"Bp_{g}_A1" for g in GROUPS)
 CLONES = tuple(f"G_{g}_{c}_{a}" for g in ("K4WC", "K4WR") for c in RULES for a in ARMS)
 UNITS = {"K4": ("s1", "s2", "s3", "s4"), "K3": ("s1", "s2", "s3")}
+OUTCOMES = ("A1", "A2", "tie", "none")          # 層 A の窓の結末の 4 種（決まった 2 つ・同点・なし）
 SIGNS = ("+", "-", "0")
 CLASSES = ("undefined", "structural_zero", "structural_identity", "both_zero", "cancellation", "plus", "minus")
 S_CLASSES = ("undefined", "both_zero", "cancellation", "plus", "minus")
@@ -165,19 +174,50 @@ def record_name(seed: int) -> str:
     return f"individual_{seed}.json.gz"
 
 
-def read_record(sealed: Path, seed: int) -> dict:
-    """1 個体の記録（gzip の JSON、{"meta", "run"}）。通常のファイルだけ。ほかのファイル（worker のログなど）は読まない。"""
+def read_bytes(sealed: Path, seed: int) -> bytes:
+    """1 個体の記録のファイルのバイト。通常のファイルだけ。ほかのファイル（worker のログなど）は読まない。"""
     path = sealed / record_name(seed)
     if path.is_symlink() or not path.is_file():
         raise RecheckInputError(f"{seed}：記録が通常のファイルではない")
-    data = json.loads(gzip.decompress(path.read_bytes()).decode("utf-8"))
-    if not isinstance(data, dict) or set(data) != {"meta", "run"}:
+    return path.read_bytes()
+
+
+def parse_record(raw: bytes, seed: int) -> dict:
+    """gzip の JSON（{"meta": 辞書, "run": 辞書}）。壊れていれば READ_ERRORS のどれか。"""
+    data = json.loads(gzip.decompress(raw).decode("utf-8"))
+    if not (isinstance(data, dict) and set(data) == {"meta", "run"} and isinstance(data["meta"], dict)
+            and isinstance(data["run"], dict)):
         raise RecheckInputError(f"{seed}：記録の形")
     return data
 
 
+def read_record(sealed: Path, seed: int) -> dict:
+    return parse_record(read_bytes(sealed, seed), seed)
+
+
+def windows_ok(layer, wanted: range, *, only_below: int | None = None) -> bool:
+    """層 A の窓の最小の形：各窓が番号（整数）と 4 種の結末を持ち、使う区間の窓の番号の組がちょうど wanted（欠け・重複・
+    余分なし）。only_below があれば、その番号までの窓だけを区間とする（本体の E の窓）。"""
+    if not isinstance(layer, list) or not all(
+            isinstance(r, dict) and type(r.get("window")) is int and r.get("outcome") in OUTCOMES for r in layer):
+        return False
+    used = [r["window"] for r in layer if only_below is None or r["window"] <= only_below]
+    return sorted(used) == list(wanted)
+
+
+def roles_ok(roles) -> bool:
+    """役の最小の形：K4 の手がかり・源 1・源 2・結果が 4 つの Unit を一つずつ、K3 の手がかり・源 1・源 2 が 3 つの Unit を一つずつ。"""
+    if not isinstance(roles, dict) or not isinstance(roles.get("K4"), dict) or not isinstance(roles.get("K3"), dict):
+        return False
+    r4, r3 = roles["K4"], roles["K3"]
+    return sorted(str(r4.get(k)) for k in ("cue", "source1", "source2", "result")) == list(UNITS["K4"]) and \
+        sorted(str(r3.get(k)) for k in ("cue", "source1", "source2")) == list(UNITS["K3"])
+
+
 def provenance(data: dict, seed: int, plan: dict, prereg_sha256: str) -> list[str]:
-    """来歴の照合（量に使う前に）：段・seed・事前登録・予定・29 系の組・境界の W と Σ・出生の Σ_0 の力学。"""
+    """来歴と、量に要る入力の最小の形の照合（第一巡。量に使う前に）：段・seed・事前登録・予定・29 系の組・役・層 A の窓の組と
+    結末の 4 種（複製の試しの区間と、本体の E の窓）・重みが有限の binary64 で境界の W と Σ がビット単位で同じ・出生の Σ_0 の
+    θ と c が有限の binary64 で、同じ設計図の本体で力学が同じ。操作の確認（OP2〜OP14）は繰り返さない。"""
     out = []
     meta, run = data["meta"], data["run"]
     if meta.get("step") != STEP or meta.get("seed") != seed or run.get("seed") != seed:
@@ -186,14 +226,30 @@ def provenance(data: dict, seed: int, plan: dict, prereg_sha256: str) -> list[st
         out.append(f"{seed}：meta の事前登録の SHA-256")
     if run.get("plan") != plan["record"]:
         out.append(f"{seed}：記録の予定が、宣言と固定の設計から書き下した予定と違う")
-    if set(run.get("bodies", {})) != set(BODIES) | set(RERUNS) or set(run.get("clones", {})) != set(CLONES):
+    if not isinstance(run.get("bodies"), dict) or not isinstance(run.get("clones"), dict) or \
+            set(run["bodies"]) != set(BODIES) | set(RERUNS) or set(run["clones"]) != set(CLONES):
         out.append(f"{seed}：29 系の組")
         return out
+    if not roles_ok(run.get("roles")):
+        out.append(f"{seed}：役の形")
+    e, count = plan["e"], plan["count"]
+    for n in CLONES:
+        if not windows_ok([r for r in run["clones"][n]["layer_a"] if not isinstance(r, dict) or
+                           type(r.get("window")) is not int or r["window"] > e], range(e + 1, count + 1)):
+            out.append(f"{seed}：{n} の試しの区間の窓の組か結末（欠け・重複・余分・4 種のほかの結末）")
+    for g in GROUPS:
+        if not windows_ok(run["bodies"][f"B_{g}_A1"]["layer_a"], range(1, e + 1), only_below=e):
+            out.append(f"{seed}：B_{g}_A1 の E の窓の組か結末")
     for n in BODIES:
         sig = sigma_weights(run, n)
         bw = run["boundary"]["W"].get(n)
-        if not isinstance(bw, dict) or set(bw) != set(sig) or any(bits(bw[k]) != bits(sig[k]) for k in sig):
-            out.append(f"{seed}：{n} の境界の W が、P_E の Σ の接続の値とビット単位で同じではない")
+        if not isinstance(bw, dict) or set(bw) != set(sig) or \
+                any(bits(sig[k]) is None or bits(bw[k]) != bits(sig[k]) for k in sig):
+            out.append(f"{seed}：{n} の重みが有限の binary64 でないか、境界の W が P_E の Σ の接続の値とビット単位で同じではない")
+        units = run["bodies"][n]["sigma_0"]["units"]
+        if any(not (finite(units[u]["dynamics"]["threshold"]) and finite(units[u]["dynamics"]["intrinsic_drive_per_second"]))
+               for u in UNITS[config_of(n)]):
+            out.append(f"{seed}：{n} の出生の θ・c が有限の binary64 でない")
     for cfg, names in (("K4", [n for n in BODIES if "_K4" in n]), ("K3", [n for n in BODIES if "_K3" in n])):
         births = {json.dumps({u: run["bodies"][n]["sigma_0"]["units"][u]["dynamics"] for u in UNITS[cfg]},
                              sort_keys=True) for n in names}
@@ -204,11 +260,14 @@ def provenance(data: dict, seed: int, plan: dict, prereg_sha256: str) -> list[st
 
 # ---- 1 個体の量（書き起こし直し） ------------------------------------------------------------------------------------
 
+def finite(x) -> bool:
+    """有限の binary64（JSON の浮動小数）。整数・真偽値・文字列・無限・NaN は違う。"""
+    return type(x) is float and math.isfinite(x)
+
+
 def bits(x) -> bytes | None:
-    """binary64 のビット列（数でなければ None）。"""
-    if not isinstance(x, float) or math.isnan(x):
-        return None
-    return struct.pack("<d", x)
+    """有限の binary64 のビット列（そうでなければ None。None どうしを同じとして扱わないこと）。"""
+    return struct.pack("<d", x) if finite(x) else None
 
 
 def edge(a: str, b: str) -> str:
@@ -227,16 +286,19 @@ def sigma_weights(run: dict, body: str) -> dict[str, float]:
 
 
 def tally(layer: list, lo: int, hi: int) -> dict[str, int]:
-    """窓 lo〜hi の結末を、窓の番号で数える（同じ番号の窓が二つあれば止める）。"""
+    """窓 lo〜hi の結末を、窓の番号で数える。区間の窓がちょうど一つずつで、結末が 4 種のどれかでなければ止める（第一巡で
+    確かめた形を、ここでも前提にしない）。"""
     seen, a1, a2 = set(), 0, 0
     for r in layer:
         w = r["window"]
         if lo <= w <= hi:
-            if w in seen:
-                raise RecheckInputError("同じ番号の窓が二つある")
+            if w in seen or r["outcome"] not in OUTCOMES:
+                raise RecheckInputError("区間の窓が重なるか、結末が 4 種のほかのもの")
             seen.add(w)
             a1 += r["outcome"] == "A1"
             a2 += r["outcome"] == "A2"
+    if seen != set(range(lo, hi + 1)):
+        raise RecheckInputError("区間の窓が欠けている")
     return {"A1": a1, "n_U": a1 + a2}
 
 
@@ -697,7 +759,9 @@ def compare(mine, theirs, path: str = "result") -> tuple[int, list[str]]:
 
 
 META_BASE_KEYS = {"experiment", "step", "seed", "prereg_sha256"}
-FORM_ERRORS = (KeyError, TypeError, ValueError, IndexError, AttributeError, ZeroDivisionError, RecheckInputError)
+FORM_ERRORS = (KeyError, TypeError, ValueError, IndexError, AttributeError, ArithmeticError, RecursionError,
+               RecheckInputError)
+READ_ERRORS = (OSError, EOFError, ValueError, zlib.error, RecursionError, RecheckInputError)   # gzip・UTF-8・JSON・形
 
 
 def meta_problems(meta: dict, seed: int, expected_meta: dict | None) -> list[str]:
@@ -732,33 +796,51 @@ def recheck(sealed: Path, result: dict, *, base: Path = HERE, seeds: list[int] |
     k_table = thresholds(design["preregistration"])
     bounds = silence_bounds()
     prereg_sha = DESIGN_FILES["preregistration"][1]
-    problems: list[str] = []
+    def stopped(problems: list[str]) -> dict:
+        return {"checks": len(seeds), "mismatches": problems, "recomputed": None}
+
     present = sorted(p.name for p in sealed.iterdir() if p.name.startswith("individual_"))
-    if present != sorted(record_name(s) for s in seeds):
-        problems.append("本番の個体の記録の組が、本番の seed とちょうど同じではない（欠け・重複・余分）")
-    rows, commits = {}, set()
+    if present != sorted(record_name(s) for s in seeds):          # 組が違えば、どの記録も読まない
+        return stopped(["本番の個体の記録の組が、本番の seed とちょうど同じではない（欠け・重複・余分）"])
+
+    # 第一巡：全個体の記録・meta・来歴・入力の最小の形（量は書き起こさない）。個体のバイトの SHA-256 を持つ
+    problems: list[str] = []
+    digests, commits = {}, set()
     for s in seeds:
         try:
-            data = read_record(sealed, s)
-        except (OSError, ValueError, EOFError, RecheckInputError) as exc:
+            raw = read_bytes(sealed, s)
+            digests[s] = hashlib.sha256(raw).hexdigest()
+            data = parse_record(raw, s)
+        except READ_ERRORS as exc:
             problems.append(f"{s}：記録を読めない（{type(exc).__name__}）")
             continue
+        finally:
+            raw = None
         try:
             commits.add(json.dumps(data["meta"].get("measurement_commit")))
-            found = provenance(data, s, plan, prereg_sha) + meta_problems(data["meta"], s, expected_meta)
+            problems += provenance(data, s, plan, prereg_sha) + meta_problems(data["meta"], s, expected_meta)
         except FORM_ERRORS as exc:
-            found = [f"{s}：記録の形（{type(exc).__name__}）"]
-        problems += found
-        if not found:
-            try:
-                rows[s] = individual(data["run"], plan, bounds)
-            except FORM_ERRORS as exc:
-                problems.append(f"{s}：量を書き起こせない（{type(exc).__name__}）")
-        del data
+            problems.append(f"{s}：記録の形（{type(exc).__name__}）")
+        data = None
     if len(commits) > 1:
         problems.append("個体によって測定の commit が違う")
-    if problems or len(rows) != len(seeds):
-        return {"checks": len(seeds), "mismatches": problems or ["記録が足りない"], "recomputed": None}
+    if problems:
+        return stopped(problems)
+
+    # 第二巡：全件が通った後だけ、個体ごとに読み直して量を書き起こす（バイトが第一巡と同じことを確かめてから）
+    rows = {}
+    for s in seeds:
+        try:
+            raw = read_bytes(sealed, s)
+            if hashlib.sha256(raw).hexdigest() != digests[s]:
+                return stopped([f"{s}：記録が第一巡の後に変わった"])
+            rows[s] = individual(parse_record(raw, s)["run"], plan, bounds)
+        except READ_ERRORS + FORM_ERRORS as exc:
+            return stopped([f"{s}：量を書き起こせない（{type(exc).__name__}）"])
+        finally:
+            raw = None
+
+    # 最後：組み立て直した結果と、解析の結果の照合
     mine = expected_result(rows, design["preregistration"], k_table, bounds)
     n, found = compare(mine, result)
     return {"checks": n + len(seeds), "mismatches": found,

@@ -15,11 +15,13 @@ import gzip
 import hashlib
 import importlib.util
 import json
+import os
 import random
 import shutil
 import subprocess
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -148,7 +150,7 @@ def test_the_core_imports_only_the_standard_library_and_reads_only_its_inputs() 
     tree = ast.parse((EXP / "recheck_0045.py").read_text(encoding="utf-8"))
     names = {a.name.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.Import) for a in node.names}
     names |= {node.module.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
-    assert names <= {"gzip", "hashlib", "json", "math", "statistics", "struct", "collections", "fractions", "pathlib"}
+    assert names <= {"gzip", "hashlib", "json", "math", "statistics", "struct", "zlib", "collections", "fractions", "pathlib"}
     assert names <= set(sys.stdlib_module_names)
     calls = {node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
              for node in ast.walk(tree) if isinstance(node, ast.Call)}
@@ -318,6 +320,163 @@ def test_a_negative_zero_weight_is_not_an_identity(tmp_path) -> None:
     assert mine["delta_C_zero"]["W_C"] == "numerically_equal" and mine["class_T"]["W_C"] != "structural_identity"
 
 
+# ---- 修正 A：来歴を全件で先に確かめる順・入力の最小の形・壊れた記録・NA（手で作った決定的な記録） -------------------------
+
+SMALL = dict(list(RUNS.items())[:6])
+
+
+def _rewrite(sealed: Path, seed: int, change) -> None:
+    path = sealed / R.record_name(seed)
+    data = json.loads(gzip.decompress(path.read_bytes()))
+    change(data)
+    path.write_bytes(gzip.compress(json.dumps(data).encode("utf-8"), mtime=0))
+
+
+def _spy(monkeypatch, name: str) -> list:
+    calls, real = [], getattr(R, name)
+
+    def spy(*a, **k):
+        calls.append(a[1] if len(a) > 1 else None)
+        return real(*a, **k)
+    monkeypatch.setattr(R, name, spy)
+    return calls
+
+
+def test_a_later_provenance_problem_stops_before_any_quantity_is_derived(tmp_path, monkeypatch) -> None:
+    sealed = write_sealed(tmp_path / "sealed", SMALL)
+    _rewrite(sealed, 6, lambda d: d["meta"].update(step="smoke"))          # 先頭は正常、最後の個体だけ meta が合わない
+    derived = _spy(monkeypatch, "individual")
+    res = R.recheck(sealed, analysis_result(SMALL), seeds=sorted(SMALL))
+    assert derived == [] and res["recomputed"] is None and res["mismatches"] == ["6：meta の段・seed と run の seed"]
+
+
+def test_a_wrong_set_of_records_is_refused_without_reading_any_record(tmp_path, monkeypatch) -> None:
+    sealed = write_sealed(tmp_path / "sealed", SMALL)
+    (sealed / R.record_name(6)).unlink()
+    read, derived = _spy(monkeypatch, "read_bytes"), _spy(monkeypatch, "individual")
+    res = R.recheck(sealed, analysis_result(SMALL), seeds=sorted(SMALL))
+    assert read == [] and derived == [] and res["recomputed"] is None and len(res["mismatches"]) == 1
+
+
+def test_a_record_changed_between_the_two_passes_is_found(tmp_path, monkeypatch) -> None:
+    sealed = write_sealed(tmp_path / "sealed", SMALL)
+    seen, real = Counter(), R.read_bytes
+
+    def second_read_differs(path, seed):
+        seen[seed] += 1
+        raw = real(path, seed)
+        return raw + b"\0" if seed == 4 and seen[seed] == 2 else raw
+    monkeypatch.setattr(R, "read_bytes", second_read_differs)
+    res = R.recheck(sealed, analysis_result(SMALL), seeds=sorted(SMALL))
+    assert res["recomputed"] is None and res["mismatches"] == ["4：記録が第一巡の後に変わった"]
+
+
+@pytest.mark.parametrize("value", [0, 1, True, "0.001", None, float("inf"), float("nan")])
+def test_weights_must_be_finite_binary64_even_when_both_copies_are_equally_wrong(tmp_path, value) -> None:
+    sealed = write_sealed(tmp_path / "sealed", SMALL)
+
+    def same_bad_value(d):
+        k = next(iter(d["run"]["boundary"]["W"]["B_K4WC_A1"]))
+        d["run"]["boundary"]["W"]["B_K4WC_A1"][k] = value
+        d["run"]["bodies"]["B_K4WC_A1"]["sigma_end"]["connections"][k]["weight"] = value
+    _rewrite(sealed, 2, same_bad_value)
+    res = R.recheck(sealed, analysis_result(SMALL), seeds=sorted(SMALL))
+    assert res["recomputed"] is None and any("2：B_K4WC_A1 の重みが有限の binary64 でない" in m for m in res["mismatches"])
+
+
+def _clone_windows(d, name):
+    return d["run"]["clones"][name]["layer_a"]
+
+
+WINDOW_DAMAGES = {
+    "trial_missing": lambda d: _clone_windows(d, "G_K4WR_A2_X1").pop(),
+    "trial_unknown": lambda d: _clone_windows(d, "G_K4WC_A1_Wd")[-1].update(outcome="maybe"),
+    "trial_duplicate": lambda d: _clone_windows(d, "G_K4WC_A2_Wc").append(dict(_clone_windows(d, "G_K4WC_A2_Wc")[-1])),
+    "trial_beyond": lambda d: _clone_windows(d, "G_K4WR_A1_tr").append({"window": PLAN["count"] + 1, "outcome": "none"}),
+    "trial_not_int": lambda d: _clone_windows(d, "G_K4WR_A1_Wc")[-1].update(window=float(PLAN["count"])),
+    "body_e_missing": lambda d: d["run"]["bodies"]["B_K3WC_A1"]["layer_a"].pop(0),
+    "body_e_unknown": lambda d: d["run"]["bodies"]["B_K4WR_A1"]["layer_a"][0].update(outcome=None),
+    "roles": lambda d: d["run"]["roles"]["K4"].update(source2=d["run"]["roles"]["K4"]["source1"]),
+    "birth_inf": lambda d: d["run"]["bodies"]["B_K4WC_A2"]["sigma_0"]["units"]["s2"]["dynamics"].update(threshold=float("inf")),
+}
+
+
+@pytest.mark.parametrize("damage", sorted(WINDOW_DAMAGES))
+def test_missing_or_unknown_windows_and_other_minimal_forms_are_not_counted_as_undecided(tmp_path, damage) -> None:
+    sealed = write_sealed(tmp_path / "sealed", SMALL)
+    _rewrite(sealed, 3, WINDOW_DAMAGES[damage])
+    res = R.recheck(sealed, analysis_result(SMALL), seeds=sorted(SMALL))
+    assert res["recomputed"] is None and res["mismatches"] and all(m.startswith("3：") for m in res["mismatches"])
+    want = {"roles": "役の形", "birth_inf": "出生の θ・c が有限の binary64 でない"}.get(damage, "窓の組か結末")
+    assert any(want in m for m in res["mismatches"])
+
+
+def _bad_gzip(raw: bytes) -> dict[str, bytes]:
+    body = bytearray(raw)
+    body[len(body) // 2] ^= 0xFF                              # 圧縮の流れの途中を壊す（zlib.error か CRC の誤り）
+    return {"corrupt_crc": bytes(body), "invalid_block": raw[:10] + b"\xff" * 8 + raw[18:],   # 後者は zlib.error
+            "truncated": raw[: len(raw) // 2], "empty": b"",
+            "json_list": gzip.compress(b"[1, 2]", mtime=0), "meta_not_dict": gzip.compress(b'{"meta": [], "run": {}}', mtime=0),
+            "not_utf8": gzip.compress(b"\xff\xfe{", mtime=0), "deep": gzip.compress(b"[" * 100000 + b"]" * 100000, mtime=0)}
+
+
+@pytest.mark.parametrize("kind", sorted(_bad_gzip(b"x" * 64)))
+def test_a_broken_record_is_an_invalid_input_not_an_exception(tmp_path, kind) -> None:
+    sealed = write_sealed(tmp_path / "sealed", SMALL)
+    path = sealed / R.record_name(5)
+    path.write_bytes(_bad_gzip(path.read_bytes())[kind])
+    res = R.recheck(sealed, analysis_result(SMALL), seeds=sorted(SMALL))
+    assert res["recomputed"] is None and len(res["mismatches"]) == 1 and res["mismatches"][0].startswith("5：記録を読めない")
+    if kind == "invalid_block":
+        assert res["mismatches"] == ["5：記録を読めない（error）"]          # zlib.error
+
+
+def _set_trial(run: dict, name: str, outcome_of) -> None:
+    for win in run["clones"][name]["layer_a"]:
+        if win["window"] > PLAN["e"]:
+            o = outcome_of(win["window"])
+            win["outcome"], win["action"] = o, (o if o in ("A1", "A2") else None)
+
+
+def na_population() -> dict[int, dict]:
+    """決定的な NA の個体：W_R は全個体・全腕が決まらない（W_R の T・S は全て NA、分母 0）。W_C は、1〜4 が背景 A1 だけ NA、
+    5〜8 は S だけ NA（T は定まる）、9〜12 は S が 0（X1 と X2 が同じ結末）。"""
+    rng = random.Random(29)
+    runs = {s: handmade_run(s, rng, k_star="none" if s == 12 else "some") for s in range(1, 13)}
+    for s, run in runs.items():
+        for name in R.CLONES:
+            if name.startswith("G_K4WR_"):
+                _set_trial(run, name, lambda w: "tie" if w % 2 else "none")
+        if s <= 4:
+            _set_trial(run, "G_K4WC_A1_Wc", lambda w: "none")
+        elif s <= 8:
+            _set_trial(run, "G_K4WC_A2_X1", lambda w: "tie")
+        else:
+            for c in ("A1", "A2"):
+                run["clones"][f"G_K4WC_{c}_X1"]["layer_a"] = copy.deepcopy(run["clones"][f"G_K4WC_{c}_X2"]["layer_a"])
+    return runs
+
+
+def test_na_cases_and_zero_denominators_agree_to_every_leaf(tmp_path) -> None:
+    runs = na_population()
+    theirs = analysis_result(runs)
+    res = R.recheck(write_sealed(tmp_path / "sealed", runs), theirs, seeds=sorted(runs))
+    assert res["mismatches"] == [] and res["recomputed"] is not None
+    d = theirs["descriptions"]
+    assert theirs["J_T"]["W_R"]["outcome"] == "undeterminable" and theirs["J_T"]["W_R"]["m_def"] == 0   # 全 NA・分母 0
+    assert theirs["breakdown"]["W_R"]["undefined"] == 12 and d["T_W_R"]["distribution"] is None
+    assert d["T_W_R"]["proportion_of_defined"]["+"]["denominator"] == 0
+    assert d["T_W_R"]["proportion_of_defined"]["+"]["interval_95"] is None
+    assert d["S_W_R"]["classes"]["undefined"] == 12 and d["I"]["m_I"] == 0
+    assert d["T_by_background_W_C"]["A1"]["undefined"] == 4 and d["T_by_background_W_C"]["A2"]["undefined"] == 0
+    assert theirs["breakdown"]["W_C"]["undefined"] == 4                       # 片方の背景だけ NA の 4 個体
+    assert d["S_W_C"]["classes"]["undefined"] >= 4 and d["S_W_C"]["by_background"]["A2"]["undefined"] >= 4
+    assert d["S_W_C"]["classes"]["both_zero"] >= 4                             # S が 0 の 4 個体（T は定まる）
+    assert d["S_W_C"]["T_nonzero_with_S_zero_or_undefined"]["undefined"] + \
+        d["S_W_C"]["T_nonzero_with_S_zero_or_undefined"]["both_zero"] >= 1
+    assert res["recomputed"]["W_R"]["outcome"] == "undeterminable"
+
+
 # ---- 口（run_recheck_0045.py）：一時の bare の git を origin にする。前の段は ③ の道具をそのまま、偽の測定と手で作った記録で
 # 通す（受理した test_k4_study3_0045.py の段の監督の助けを読み込んで使う。変えない） ---------------------------------------
 
@@ -467,9 +626,9 @@ def rexternal(r, out: Path, record: Path, **change) -> dict:
            "remaining_after_leftover_stop": 0, "unreadable_at_stop": 0, "identity_unknown": False, "child_stopped": True,
            "max_session_processes": 2, "repo_head": claim["head"],
            "approval_sha256": hashlib.sha256(approval_raw).hexdigest(), "monitor_sha256": approval["monitor_sha256"],
-           "runner_sha256": approval["recheck_files"][RR.RUNNER_REL],
-           "command": RR.recheck_command(r["work"].resolve(), out.resolve(), main_in(r).resolve(),
-                                         analysis_in(r).resolve(), True),
+           "runner_sha256": approval["recheck_files"][RR.RUNNER_REL], "step": "recheck",
+           "fixed_sha256": approval["checked_files"]["fixed_before_gate"], "disk_scope": [str(p) for p in scopes],
+           "command": RR.recheck_command(r["work"].resolve(), out.resolve(), main_in(r), analysis_in(r), True),
            "tool_stdout_category": MON.stream_category(record / "tool_stdout.txt", "stdout"),
            "tool_stderr_category": MON.stream_category(record / "tool_stderr.txt", "stderr"),
            "wall_seconds_to_exit": fc.get("wall_seconds", 1.0) + 0.5, "ru_maxrss_bytes_tree": 10 ** 8,
@@ -567,13 +726,16 @@ REFUSALS = {   # 問題 → 拒む理由の文の一部（その理由で拒ん�
     "recheck_files": "'recheck_files'", "tool_files": "'tool_files'", "prior_missing": "prior_acceptance（",
     "prior_sha": "analysis の外部の受理の記録の SHA-256", "changed_after_measurement": "記録のほかの変更",
     "core_changed": "measurement_commit の検算のファイル", "analysis_not_accepted": "analysis の完了の記録・札の記録・外部の受理",
-    "main_input_wrong": "--main-input の封印の SHA-256", "analysis_input_symlink": "--analysis-input（",
+    "analysis_input_symlink": "--analysis-input の道（根から自分まで）に symlink がある",
+    "input_parent_symlink": "--main-input の道（根から自分まで）に symlink がある",
+    "input_hardlink": "--analysis-input に通常のファイルでないもの", "input_subdir": "--main-input に通常のファイルでないもの",
+    "input_relative": "--main-input は . と .. を含まない絶対の道", "result_missing": "解析の結果の本体がない",
     "out_inside": "作業木の外", "out_not_empty": "前のファイル", "out_overlaps_input": "重ねない",
     "foreign_ref": "形でない 0045 の札", "remote_claim": "検算の共有の札が正本にもうある"}
 
 
 @pytest.mark.parametrize("problem", sorted(REFUSALS))
-def test_the_recheck_is_refused_before_any_claim_when_records_do_not_match(staged, problem) -> None:
+def test_the_recheck_is_refused_before_any_claim_when_records_do_not_match(staged, problem, monkeypatch) -> None:
     r, kw = staged, {}
     out = r["tmp"] / "recheck"
     git = G.Git(r["work"])
@@ -604,12 +766,20 @@ def test_the_recheck_is_refused_before_any_claim_when_records_do_not_match(stage
         H._git(r["work"], "rm", "--quiet", f"{S3.ATTEMPTS_REL}/{S3.external_name('analysis', DIGEST)}")
         H._git(r["work"], "commit", "--quiet", "-m", "drop")
         H._git(r["work"], "push", "--quiet", "origin", "main")
-    elif problem == "main_input_wrong":                    # 実のディレクトリだが、本番の封印ではない
-        shutil.copytree(analysis_in(r), r["tmp"] / "other")
-        kw["main_sealed"] = r["tmp"] / "other"
     elif problem == "analysis_input_symlink":
         (r["tmp"] / "link").symlink_to(analysis_in(r))
         kw["analysis_sealed"] = r["tmp"] / "link"
+    elif problem == "input_parent_symlink":                # 祖先が symlink（resolve すれば本物の封印）
+        (r["tmp"] / "via").symlink_to(r["tmp"] / "main")
+        kw["main_sealed"] = r["tmp"] / "via" / "sealed"
+    elif problem == "input_hardlink":                      # 封印の中のファイルに、外の別名がある
+        os.link(analysis_in(r) / "worker_result.json", r["tmp"] / "alias.json")
+    elif problem == "input_subdir":
+        (main_in(r) / "inner").mkdir()
+    elif problem == "input_relative":
+        kw["main_sealed"] = Path(os.path.relpath(main_in(r)))
+    elif problem == "result_missing":
+        (analysis_in(r) / "analysis_result.json").unlink()
     elif problem == "out_inside":
         out = r["work"] / "out"
     elif problem == "out_not_empty":
@@ -624,9 +794,12 @@ def test_the_recheck_is_refused_before_any_claim_when_records_do_not_match(stage
     if problem != "no_approval":
         approve(r, approval)
     before = claim_refs(r)
+    hashed, digested, cores = _input_spies(monkeypatch)
     with pytest.raises((RR.AttemptRefused, RR.DeclarationMismatch)) as caught:
-        RR.run_recheck(H.DECL, H.make_test_fixed(), DIGEST, out, rctx(r, **kw))
+        RR.run_recheck(H.DECL, H.make_test_fixed(), DIGEST, out, rctx(r, load_core=lambda root: cores.append(root), **kw))
     assert REFUSALS[problem] in str(caught.value)
+    assert digested == [] and cores == []                  # 札の前に、入力の SHA-256 も核も呼ばない
+    assert not [h for h in hashed if r["tmp"] in h.parents and r["work"] not in h.parents]
     assert claim_refs(r) == before
     assert not (r["local"] / S3.claim_name("recheck", DIGEST)).exists()
     assert not (out / "sealed").exists()
@@ -745,19 +918,125 @@ def test_publication_needs_the_external_acceptance_on_main_and_the_same_seal(sta
     assert not (staged["tmp"] / "p1.json").exists() and not (staged["tmp"] / "p2.json").exists()
 
 
-@pytest.mark.parametrize("change", ["monitor_stderr", "command", "runner", "monitor_exit", "remnants", "external"])
+def _input_spies(monkeypatch) -> tuple[list, list, list]:
+    """口の親のプロセスで、ファイルの SHA-256 を取った道と、封印の SHA-256 を取った場所を記録する（fork の子は記録しない）。"""
+    hashed, digested, cores = [], [], []
+    real_file, real_digest = RR.G.sha256_file, RR.G.Sealed.digest
+
+    def file_spy(path, *a, **k):
+        hashed.append(Path(path).absolute())
+        return real_file(path, *a, **k)
+
+    def digest_spy(self):
+        digested.append(Path(self.path).absolute())
+        return real_digest(self)
+    monkeypatch.setattr(RR.G, "sha256_file", file_spy)
+    monkeypatch.setattr(RR.G.Sealed, "digest", digest_spy)
+    return hashed, digested, cores
+
+
+def test_the_inputs_are_hashed_only_after_the_claim_by_the_worker(staged, monkeypatch) -> None:
+    approve(staged)
+    hashed, digested, _ = _input_spies(monkeypatch)
+    outcome = run_rr(staged)
+    assert outcome.status == "completed"
+    inputs = (main_in(staged), analysis_in(staged))
+    assert not [p for p in digested + hashed if any(p == i or i in p.parents for i in inputs)]   # 親は入力を読まない
+    claim = json.loads((staged["local"] / S3.claim_name("recheck", DIGEST)).read_text())
+    assert claim["inputs"] == RR.inputs_on_main(RR.S3.Git(staged["work"]), DIGEST)                # 期待の値を札に結ぶ
+
+
+def test_a_wrong_input_after_the_claim_is_invalid_and_uses_up_the_one_attempt(staged) -> None:
+    approve(staged)
+    shutil.copytree(analysis_in(staged), staged["tmp"] / "other")          # 形は封印だが、本番の封印ではない
+    outcome = run_rr(staged, main_sealed=staged["tmp"] / "other")
+    assert outcome.status == "invalid" and outcome.public["input_problems"] == ["main_sealed"]
+    assert outcome.public["recheck_sha256"] is None and outcome.public["mismatches"] is None
+    assert not (staged["tmp"] / "recheck" / "sealed" / RR.RECHECK_NAME).exists()
+    with pytest.raises(RR.AttemptRefused):                                 # 正しい入力でも、もう走らない
+        run_rr(staged, out="again")
+
+
+def test_a_changed_first_claim_is_found_at_external_acceptance(staged) -> None:
+    """初めの札の commit の claim.json のバイトが結末の札と違う（JSON としては同じ）とき、受理の C5 で見つける。"""
+    approve(staged)
+    assert run_rr(staged).status == "completed"
+    work, ref = staged["work"], S3.claim_ref("recheck", DIGEST)
+    claim_path = staged["local"] / S3.claim_name("recheck", DIGEST)
+    attempt_path = staged["local"] / S3.attempt_name("recheck", DIGEST, "completed")
+    claim, attempt = json.loads(claim_path.read_text()), json.loads(attempt_path.read_text())
+    H._git(work, "fetch", "--quiet", "origin", f"+{ref}:refs/remotes/origin/recheck-claim")
+    other = staged["tmp"] / "claim_other.json"
+    other.write_bytes(G.Git(work).show(claim["shared_claim_commit"], "claim.json") + b"\n")
+    blob = H._git(work, "hash-object", "-w", str(other))
+    tree = subprocess.run(["git", "-C", str(work), "mktree"], input=f"100644 blob {blob}\tclaim.json\n",
+                          capture_output=True, text=True, check=True).stdout.strip()
+    first = H._git(work, "commit-tree", tree, "-p", claim["head"], "-m", "claim")
+    tip = H._git(work, "commit-tree", f"{attempt['shared_attempt_commit']}^{{tree}}", "-p", first, "-m", "result")
+    H._git(work, "push", "--quiet", "--force", "origin", f"{tip}:{ref}")
+    for path, data in ((claim_path, claim | {"shared_claim_commit": first}),
+                       (attempt_path, attempt | {"shared_attempt_commit": tip})):
+        path.chmod(0o600)
+        path.write_text(json.dumps(data, ensure_ascii=False))
+    acc, _files = raccept(staged, commit=False)
+    assert acc["outcome_class"] == "not_accepted"
+    assert sorted(k for k, v in acc["checks"].items() if v is not True) == ["C5"]
+
+
+def test_a_published_recheck_hash_that_does_not_match_the_sealed_file_is_not_accepted(staged, monkeypatch) -> None:
+    """道具の誤りの代わり：公開の報告の検算の記録の SHA-256 だけが、封印の実のファイルと違う（記録どうしは一貫している）。"""
+    approve(staged)
+    real = RR.public_report
+
+    def wrong_hash(digest, status, **kw):
+        if kw.get("recheck_sha256"):
+            kw["recheck_sha256"] = "f" * 64
+        return real(digest, status, **kw)
+    monkeypatch.setattr(RR, "public_report", wrong_hash)
+    outcome = run_rr(staged)
+    assert outcome.status == "completed" and outcome.public["recheck_sha256"] == "f" * 64
+    acc, _files = raccept(staged, commit=False)
+    assert acc["outcome_class"] == "not_accepted"
+    assert sorted(k for k, v in acc["checks"].items() if v is not True) == ["C6"]
+
+
+def test_the_monitor_does_not_resolve_an_aliased_input_and_does_not_start(rrepo, monkeypatch) -> None:
+    t = rrepo["tmp"]
+    (t / "real" / "sealed").mkdir(parents=True)
+    (t / "real" / "sealed" / "x.json").write_text("{}")
+    (t / "via").symlink_to(t / "real")
+    (t / "ai").mkdir()
+    supervised = []
+    monkeypatch.setattr(RR.MON, "preflight", lambda *a: None)
+    monkeypatch.setattr(RR.MON, "_supervise", lambda *a: supervised.append(a) or 0)
+    record = t / "rec"
+    code = RR.monitor(["--repo", str(rrepo["work"]), "--out", str(t / "out"), "--main-input", str(t / "via" / "sealed"),
+                       "--analysis-input", str(t / "ai"), "--record", str(record)])
+    ext = json.loads((record / "external.json").read_text())
+    assert code == MON.EXIT_REFUSED and supervised == [] and ext["started"] is False
+    assert "symlink" in ext["refused"] and str(t / "via" / "sealed") in ext["command"]       # 子に渡す道を置き換えない
+
+
+ACCEPT_CHANGES = {   # 変える欄 → 偽になる C（ほかは真のまま）
+    "monitor_stderr": ({"monitor_stderr": b"x"}, ["C1"]), "monitor_exit": ({"monitor_exit": MON.EXIT_NOT_CLEAN}, ["C1"]),
+    "remnants": ({"remnants": (1, 0)}, ["C1"]), "command": ({"command": ["python3", "-I", "other.py"]}, ["C3"]),
+    "runner": ({"runner_sha256": "0" * 64}, ["C3"]), "step": ({"step": "analysis"}, ["C3"]),
+    "fixed_sha256": ({"fixed_sha256": "0" * 64}, ["C3"]),                       # 監督した時の固定の設計
+    "limits": ({"limits": {**RR.monitor_limits(FIXED), "deadline_seconds": 7200.0}}, ["C3"]),   # 監督した時の上限
+    "disk_scope": ({"disk_scope": ["/"]}, ["C3"]),                              # 監督した時のディスクの範囲
+    "external": ({"external": {}}, None)}
+
+
+@pytest.mark.parametrize("change", sorted(ACCEPT_CHANGES))
 def test_the_external_acceptance_of_the_recheck_follows_the_fixed_rules(staged, change) -> None:
     approve(staged)
     assert run_rr(staged).status == "completed"
-    kw = {"monitor_stderr": {"monitor_stderr": b"x"}, "monitor_exit": {"monitor_exit": MON.EXIT_NOT_CLEAN},
-          "command": {"command": ["python3", "-I", "other.py"]}, "runner": {"runner_sha256": "0" * 64},
-          "remnants": {"remnants": (1, 0)}, "external": {"external": {}}}[change]
+    kw, want_failed = ACCEPT_CHANGES[change]
     acc, files = raccept(staged, commit=False, **kw)
     want = "monitor_abnormal" if change == "external" else "not_accepted"
     assert acc["outcome_class"] == want and acc["accepted"] is False
-    if change != "external":
-        failed = sorted(k for k, v in acc["checks"].items() if v is not True)
-        assert failed == (["C3"] if change in ("command", "runner") else ["C1"])
+    if want_failed is not None:
+        assert sorted(k for k, v in acc["checks"].items() if v is not True) == want_failed
     assert S3.attempt_name("recheck", DIGEST, "completed") not in files
     acc, _files = raccept(staged, commit=False)
     assert acc["outcome_class"] == "accepted_completed"

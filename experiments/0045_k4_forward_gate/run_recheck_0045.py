@@ -8,18 +8,20 @@ independent_recheck）。
 結果と照らす。この口は、③ の道具（study3.py。凍結）の監督の部品をそのまま import して使い、段の名前 recheck に結び付いた部分
 （承認の記録の照合・入力・worker・公開の報告・受理の命令と範囲）だけをここに置く。③ の道具・monitor・関門の道具は変えない。
 
-- 照合（札の前。どれかに当たれば走らない・札を作らない）：六つのファイルが固定の SHA-256、正本と main（canonical・
-  check_checkout）、関門の valid_pass、承認の記録（段・事前登録・GO・測定の commit・照合のファイル・③ の道具・monitor・
-  検算のファイル・環境・seed・OP1 の組・前の段の受理の審査と外部の受理の記録の SHA-256）、測定の commit から HEAD までは記録の
-  ほかに変更がなく、③ の道具と検算のファイルが測定の commit と同じ。本番と解析が正本で完了し、外部の監督を含めて受理された
-  こと（study3.verify_prior。#226 の形）。本番の封印・解析の封印の SHA-256 が正本の結末と同じで、解析の結果の本体の SHA-256 が
-  解析の公開の報告と同じ。--out が作業木の外で空、--out と二つの入力が重ならない
-- 一度だけ：最初の記録を読む前に、正本に共有の札 refs/heads/claims/0045-k4-study3/recheck/<事前登録の SHA-256> を「ないとき
-  だけ」作る（gate._create_shared_claim）。札・結末が手元・main・正本のどこかにあれば、出力先・計算機に依らずに走らない。札の
-  push の成否が分からなければ未確定（走らせ直さない）
+- 照合（札の前。どれかに当たれば走らない・札を作らない。入力のファイルのバイトは読まない＝SHA-256 も取らない）：六つの
+  ファイルが固定の SHA-256、正本と main（canonical・check_checkout）、関門の valid_pass、承認の記録（段・事前登録・GO・測定の
+  commit・照合のファイル・③ の道具・monitor・検算のファイル・環境・seed・OP1 の組・前の段の受理の審査と外部の受理の記録の
+  SHA-256）、測定の commit から HEAD までは記録のほかに変更がなく、③ の道具と検算のファイルが測定の commit と同じ。本番と解析が
+  正本で完了し、外部の監督を含めて受理されたこと（study3.verify_prior。#226 の形）。検算の札・結末・形の分からない札がない。
+  追跡されないファイルがない。--out が作業木の外で空。二つの入力が既存の封印の形（sealed_input_problems：絶対の道、根から
+  自分まで symlink なし、中は別名のない通常のファイルだけ。名前と stat だけで確かめる）で、--out と重ならない
+- 一度だけ：入力を読む前に、正本に共有の札 refs/heads/claims/0045-k4-study3/recheck/<事前登録の SHA-256> を「ないときだけ」
+  作る（gate._create_shared_claim）。札には、正本の本番と解析の結末から取った入力の期待の SHA-256 を結ぶ。札・結末が手元・
+  main・正本のどこかにあれば、出力先・計算機に依らずに走らない。札の push の成否が分からなければ未確定（走らせ直さない）
 - worker（③ の run_worker_monitored の見張りの中。上限は固定の設計の independent_recheck：60 分・各 2 GiB・和 4 GiB・記録 1 GB）：
-  入力の封印と同一性を読み直してから核を呼び、読み終えた後にもう一度確かめる。入力が変わっていれば、検算の記録を書かずに無効。
-  核の出力（照らした数・不一致の道と理由・判定の組み立て直しの要約）は封印に書き、公開しない
+  二つの封印の形と SHA-256・結果の本体の SHA-256 を札の期待の値と照らし、同一性を確かめてから核を呼び、読み終えた後にもう一度
+  確かめる。合わないか変わっていれば、検算の記録を書かずに無効（札の後なので一度だけのまま）。核の出力（照らした数・不一致の
+  道と理由・判定の組み立て直しの要約）は封印に書き、公開しない
 - 結末：③ の _finish（正本の札への比較と交換・期限・未確定の扱い）をそのまま使う。完了 ＝ 入力の問題がなく、不一致が 0。
   無効 ＝ 入力の問題か、不一致がある（解析の結果を独立に確かめられなかった。どちらが正しいかはこの道具では決めない）
 - 公開：状態、照らした解析の結果の SHA-256、封印した検算の記録の SHA-256、不一致の数、入力の問題の区分だけ。失敗は区分だけ。
@@ -38,6 +40,7 @@ import os
 import platform
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import traceback
@@ -201,13 +204,25 @@ def check_approval(approval: dict, *, digest: str, files: dict, tools: dict, rec
     return problems
 
 
-def _real_dir(path: Path | None, name: str) -> Path:
-    if path is None or path.is_symlink() or not path.is_dir():
-        raise AttemptRefused(f"{name}（封印の場所。実のディレクトリ）がない")
-    resolved = path.resolve()
-    if any(p.is_symlink() or not p.is_file() for p in resolved.iterdir()):
-        raise AttemptRefused(f"{name} に通常のファイルでないものがある")
-    return resolved
+def sealed_input_problems(path, name: str) -> list[str]:
+    """既存の封印（入力）の形を、ファイルのバイトを読まずに、resolve の前に確かめる（monitor・口・worker・受理で同じもの）：
+    . と .. を含まない絶対の道で、根から自分までのどの段も symlink でない実のディレクトリ。中は通常のファイルだけで、
+    ディレクトリ・symlink・ハードリンクの別名（リンクの数が 1 でないもの）がない。SHA-256 を取るのは、この形のものだけ。"""
+    if path is None:
+        return [f"{name} がない"]
+    p = Path(path)
+    if not p.is_absolute() or ".." in p.parts or os.path.normpath(str(path)) != str(path):
+        return [f"{name} は . と .. を含まない絶対の道にする"]
+    if any(q.is_symlink() for q in (p, *p.parents)):
+        return [f"{name} の道（根から自分まで）に symlink がある"]
+    if not p.is_dir() or p.resolve() != p:
+        return [f"{name}（封印の場所）が実のディレクトリではない"]
+    with os.scandir(p) as entries:
+        for entry in entries:
+            st = entry.stat(follow_symlinks=False)
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+                return [f"{name} に通常のファイルでないもの（ディレクトリ・symlink・別名のあるファイル）がある"]
+    return []
 
 
 def _overlap(a: Path, b: Path) -> bool:
@@ -230,7 +245,9 @@ class Prepared:
 
 
 def prepare(fixed: dict, digest: str, out_dir: Path, ctx: "Context") -> Prepared:
-    """札の前のすべての照合。どれかに当たれば AttemptRefused（記録を読まない・札を作らない）。"""
+    """札の前のすべての照合。どれかに当たれば AttemptRefused（札を作らない）。札の前には、入力のファイルのバイトを読まない
+    （SHA-256 も取らない）：正本・承認・前の段の受理 → 検算の札・結末・形の分からない札 → 追跡されないファイル → 出力と入力の
+    場所の形（名前と stat だけ）→ 正本の再照合。入力の期待の SHA-256 は、正本の本番と解析の結末から取り、札に結ぶ。"""
     seeds = S3.step_seeds("analysis", fixed)                # 解析と同じ本番の seed の記録を読む
     files = G.check_files(ctx.root, ctx.checked_files)
     if files["preregistration"] != digest:
@@ -252,24 +269,6 @@ def prepare(fixed: dict, digest: str, out_dir: Path, ctx: "Context") -> Prepared
             problems += found
     if problems:
         raise AttemptRefused(f"承認の記録・正本の記録が合わない：{problems}")
-    root, out = ctx.root.resolve(), out_dir.resolve()
-    if out == root or root in out.parents:
-        raise AttemptRefused("--out は作業木の外に置く")
-    if out.exists() and any(out.iterdir()):
-        raise AttemptRefused("--out に前のファイルがある")
-    main_in = _real_dir(ctx.main_sealed, "--main-input")
-    analysis_in = _real_dir(ctx.analysis_sealed, "--analysis-input")
-    if _overlap(main_in, analysis_in) or _overlap(out, main_in) or _overlap(out, analysis_in):
-        raise AttemptRefused("--out と二つの入力を重ねない")
-    inputs = {"main_sealed_sha256": G.Sealed(main_in, 0).digest(),
-              "analysis_sealed_sha256": G.Sealed(analysis_in, 0).digest(),
-              "result_sha256": G.sha256_file(analysis_in / RESULT_NAME) if (analysis_in / RESULT_NAME).is_file() else None}
-    if inputs["main_sealed_sha256"] != records["main"]["sealed_sha256"]:
-        raise AttemptRefused("--main-input の封印の SHA-256 が、正本の本番の結末と違う")
-    if inputs["analysis_sealed_sha256"] != records["analysis"]["sealed_sha256"]:
-        raise AttemptRefused("--analysis-input の封印の SHA-256 が、正本の解析の結末と違う")
-    if inputs["result_sha256"] != records["analysis"]["public"]["result_sha256"]:
-        raise AttemptRefused("解析の結果の本体の SHA-256 が、正本の解析の公開の報告と違う")
     in_head = ctx.git.out("ls-tree", "--name-only", "HEAD", f"{S3.ATTEMPTS_REL}/").splitlines()
     local = [p.name for p in ctx.attempts_dir.iterdir()] if ctx.attempts_dir.is_dir() else []
     if any(S3.step_record_pattern(STEP).match(Path(n).name) for n in in_head + local):
@@ -282,6 +281,24 @@ def prepare(fixed: dict, digest: str, out_dir: Path, ctx: "Context") -> Prepared
     stray = ctx.git.stray_files("src", *sorted({str(Path(t).parent) for t in (*S3.TOOL_FILES, *RECHECK_FILES)}))
     if stray:
         raise AttemptRefused("src か道具の場所に、追跡されないファイルがある（ignored を含む。__pycache__ を除く）")
+    root, out = ctx.root.resolve(), out_dir.resolve()      # 場所の照合（名前と形だけ。入力のバイトは読まない）
+    if out == root or root in out.parents:
+        raise AttemptRefused("--out は作業木の外に置く")
+    if out.exists() and any(out.iterdir()):
+        raise AttemptRefused("--out に前のファイルがある")
+    for path, name in ((ctx.main_sealed, "--main-input"), (ctx.analysis_sealed, "--analysis-input")):
+        found = sealed_input_problems(path, name)
+        if found:
+            raise AttemptRefused(found[0])
+    main_in, analysis_in = Path(ctx.main_sealed), Path(ctx.analysis_sealed)
+    if _overlap(main_in, analysis_in) or _overlap(out, main_in) or _overlap(out, analysis_in):
+        raise AttemptRefused("--out と二つの入力を重ねない")
+    if not (analysis_in / RESULT_NAME).is_file():
+        raise AttemptRefused("--analysis-input に解析の結果の本体がない")
+    # 入力の SHA-256 は札の前に計算しない。正本の受理された結末の値を期待の値として札に結び、札の後の worker が照らす
+    inputs = {"main_sealed_sha256": records["main"]["sealed_sha256"],
+              "analysis_sealed_sha256": records["analysis"]["sealed_sha256"],
+              "result_sha256": records["analysis"]["public"]["result_sha256"]}
     ctx.canonical(ctx.git)                               # 札の直前に、正本と main をもう一度照らす
     if ctx.git.check_checkout() != head:
         raise AttemptRefused("照合のあいだに正本の main が動いた")
@@ -297,14 +314,16 @@ def prepare(fixed: dict, digest: str, out_dir: Path, ctx: "Context") -> Prepared
 # ---- worker（fork した子のプロセス。③ の run_worker_monitored の見張りの中） ---------------------------------------------
 
 def recheck_worker(step: str, decl: dict, fixed: dict, seeds, sealed, ctx: "Context", prep_meta: dict) -> None:
-    """入力の封印・同一性を確かめてから核を呼び、読み終えた後にもう一度確かめる。変わっていれば、検算の記録を書かずに無効。"""
+    """入力の封印の形と SHA-256（札に結んだ、正本の受理された結末の値）と同一性を確かめてから核を呼び、読み終えた後にもう一度
+    確かめる。合わないか変わっていれば、検算の記録を書かずに無効（札の後なので、一度だけのまま）。"""
     main_in, analysis_in = Path(prep_meta["main_input"]), Path(prep_meta["analysis_input"])
 
     def input_problems() -> list[str]:
-        found = []
-        if G.Sealed(main_in, 0).digest() != prep_meta["main_sealed_sha256"]:
+        found = []                                         # 形を確かめた封印だけの SHA-256 を、札に結んだ期待の値と照らす
+        if sealed_input_problems(main_in, "main") or G.Sealed(main_in, 0).digest() != prep_meta["main_sealed_sha256"]:
             found.append("main_sealed")
-        if G.Sealed(analysis_in, 0).digest() != prep_meta["analysis_sealed_sha256"]:
+        if sealed_input_problems(analysis_in, "analysis") or \
+                G.Sealed(analysis_in, 0).digest() != prep_meta["analysis_sealed_sha256"]:
             found.append("analysis_sealed")
         if current_identity(ctx.root, ctx.checked_files) != prep_meta["identity"]:
             found.append("identity")
@@ -565,7 +584,9 @@ def _scopes(repo: Path, out: Path, record: Path, main_in: Path, analysis_in: Pat
 
 def monitor(argv: list[str] | None = None) -> int:
     """検算を新しいセッションで一度だけ起動し、起動から終了までの経過と資源を測って --record/external.json に書く。
-    終了の値・記録の欄・上限・停止は monitor_0045.py と同じ（MON.preflight・MON._supervise・MON.monitor_verdict）。"""
+    終了の値・記録の欄・上限・停止は monitor_0045.py と同じ（MON.preflight・MON._supervise・MON.monitor_verdict）。
+    二つの入力は resolve しない：起動の前に既存の封印の形（sealed_input_problems）を確かめ、合わなければ起動しない。子に渡す
+    道・ディスクの範囲・受理で照らす道は、確かめた道そのもの（symlink を辿った先に置き換えない）。"""
     parser = argparse.ArgumentParser(description="0045 ③ の独立の検算の外部の計測と監督（monitor_0045 の部品）")
     parser.add_argument("--repo", type=Path, required=True, help="正本の main の専用の clone")
     parser.add_argument("--out", type=Path, required=True, help="検算の --out（作業木の外の、空の場所）")
@@ -575,7 +596,8 @@ def monitor(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-execute", action="store_true", help="直前の確かめ：検算を --execute なしで起動する")
     args = parser.parse_args(argv)
     repo, out, record = args.repo.resolve(), args.out.resolve(), args.record.resolve()
-    main_in, analysis_in = args.main_input.resolve(), args.analysis_input.resolve()
+    main_in, analysis_in = args.main_input, args.analysis_input            # resolve しない（形を先に確かめる）
+    input_refusal = sealed_input_problems(main_in, "--main-input") + sealed_input_problems(analysis_in, "--analysis-input")
     record.mkdir(parents=True, exist_ok=False)
     os.chmod(record, 0o700)
     fixed_rel = G.CHECKED_FILES["fixed_before_gate"][0]
@@ -601,7 +623,7 @@ def monitor(argv: list[str] | None = None) -> int:
                    "disk_free_bytes_at_start": shutil.disk_usage(out.parent if out.parent.exists() else record).free}
     except (OSError, ValueError, IndexError):
         pass
-    refused = MON.preflight(limits, out, record, cgroup)
+    refused = "; ".join(input_refusal) or MON.preflight(limits, out, record, cgroup)
     if refused:
         MON.write_record(record, {**result, "started": False, "refused": refused,
                                   "monitor_verdict": {"clean": False, "problems": ["not_started"]}})
@@ -694,10 +716,9 @@ def acceptance(*, repo: Path, record: Path, out: Path, main_in: Path, analysis_i
     elif tool_exit == 2 and canonical == "absent" and not local_names and base_ok:
         cls = "refused_before_claim"
     elif tool_status == "completed" and tool_exit == 0:
-        accept_disk = _accept_disk(repo, record, out, main_in, analysis_in, monitor_stdout, monitor_stderr)
         checks, limits_within = _completed_checks(git, repo, digest, ext, record, out, main_in, analysis_in, attempt,
                                                   claim_raw, local_names, tip, tree, supervision, sealed_matches,
-                                                  accept_disk)
+                                                  monitor_stdout, monitor_stderr)
         cls = "accepted_completed" if all(v is True for v in checks.values()) else "not_accepted"
     elif tool_status in ("invalid", "failed") and tool_exit == status_exit[tool_status] and base_ok \
             and tree == [f"attempt.{tool_status}.json", "claim.json"] and isinstance(attempt, dict) \
@@ -733,26 +754,35 @@ def acceptance(*, repo: Path, record: Path, out: Path, main_in: Path, analysis_i
     return acc, files
 
 
-def _accept_disk(repo: Path, record: Path, out: Path, main_in: Path, analysis_in: Path, monitor_stdout: Path | None,
-                 monitor_stderr: Path | None) -> bool:
-    """受理の時に固定の範囲を計り直す（MON._accept_disk と同じ式。範囲に二つの入力を入れる）。"""
-    limit = monitor_limits(json.loads((repo / G.CHECKED_FILES["fixed_before_gate"][0]).read_text(encoding="utf-8")))
-    scopes = _scopes(repo, out, record, main_in, analysis_in)
+def _accept_disk(scopes: list[Path], monitor_stdout: Path | None, monitor_stderr: Path | None,
+                 limits: dict | None) -> bool:
+    """受理の時に固定の範囲を計り直す（MON._accept_disk と同じ式。範囲に二つの入力を入れる。上限は承認した固定の設計の値）。"""
+    if limits is None:
+        return False
     total = MON.disk_total(scopes, set(scopes))
     try:
         logs = sum(os.stat(p).st_size for p in (monitor_stdout, monitor_stderr) if p is not None)
     except OSError:
         return False
-    return total is not None and total + logs + MON.ACCEPT_RESERVE_BYTES <= limit["disk_bytes"]
+    return total is not None and total + logs + MON.ACCEPT_RESERVE_BYTES <= limits["disk_bytes"]
+
+
+def approved_limits(git, head: str, approval: dict) -> dict | None:
+    """走らせた時の HEAD の固定の設計（SHA-256 が承認の記録の照合のファイルと同じもの）から読む上限。合わなければ None。"""
+    raw = git.show(head, G.CHECKED_FILES["fixed_before_gate"][0])
+    if raw is None or hashlib.sha256(raw).hexdigest() != approval["checked_files"]["fixed_before_gate"]:
+        return None
+    return monitor_limits(json.loads(raw.decode("utf-8")))
 
 
 def _completed_checks(git, repo, digest, ext, record, out, main_in, analysis_in, attempt, claim_raw, local_names, tip,
-                      tree, supervision, sealed_matches, accept_disk: bool) -> tuple[dict, dict]:
-    """完了のときの C1〜C8 と上限の真偽（MON.ACCEPT_CHECKS・MON.LIMIT_RULES と同じ。C3 の命令・道具、C4 の公開の形、
-    C5 の札の欄と入力が検算のもの）。確かめられないものは偽。"""
-    fixed = json.loads((repo / G.CHECKED_FILES["fixed_before_gate"][0]).read_text(encoding="utf-8"))
-    limits = monitor_limits(fixed)
+                      tree, supervision, sealed_matches, monitor_stdout, monitor_stderr) -> tuple[dict, dict]:
+    """完了のときの C1〜C8 と上限の真偽（MON.ACCEPT_CHECKS・MON.LIMIT_RULES と同じ枠。検算のものは、C3 の命令・道具・監督の
+    設定（段・固定の設計の SHA-256・上限・ディスクの範囲・入力の形）、C4 の公開の形、C5 の札の欄・入力・初めの札と結末の札の
+    同じバイト、C6 の公開の検算の記録の SHA-256 と実のファイル）。上限は承認した固定の設計から読む。確かめられないものは偽。"""
     fc = (attempt or {}).get("final_check") if isinstance(attempt, dict) else None
+    scopes = _scopes(repo, out, record, main_in, analysis_in)
+    limits = None
     c: dict[str, bool] = {}
     c["C1"] = all(v is True for v in supervision.values()) and ext.get("started") is True and \
         ext.get("exit_code") == 0 and ext.get("stopped_by_monitor") is None and ext.get("leftover_after_exit") == 0 \
@@ -763,13 +793,17 @@ def _completed_checks(git, repo, digest, ext, record, out, main_in, analysis_in,
         head = claim["head"]
         approval_raw = git.show(head, APPROVAL_REL)
         approval = json.loads(approval_raw)
-        want_cmd = recheck_command(repo.resolve(), out.resolve(), main_in.resolve(), analysis_in.resolve(), True)
+        limits = approved_limits(git, head, approval)
+        want_cmd = recheck_command(repo, out, main_in, analysis_in, True)
         c["C3"] = ext.get("repo_head") == head and \
             ext.get("approval_sha256") == hashlib.sha256(approval_raw).hexdigest() == claim["approval_sha256"] and \
             ext.get("monitor_sha256") == approval["monitor_sha256"] and \
             ext.get("runner_sha256") == approval["recheck_files"][RUNNER_REL] and \
             isinstance(ext.get("command"), list) and ext["command"][1:] == want_cmd[1:] and \
-            Path(ext["command"][0]).name.startswith("python")
+            Path(ext["command"][0]).name.startswith("python") and \
+            ext.get("step") == STEP and ext.get("fixed_sha256") == approval["checked_files"]["fixed_before_gate"] and \
+            limits is not None and ext.get("limits") == limits and ext.get("disk_scope") == [str(p) for p in scopes] and \
+            not sealed_input_problems(main_in, "main") and not sealed_input_problems(analysis_in, "analysis")
     except (TypeError, ValueError, KeyError, AttributeError, AttemptRefused):
         claim, approval, head, c["C3"] = None, None, None, False
     try:
@@ -785,6 +819,7 @@ def _completed_checks(git, repo, digest, ext, record, out, main_in, analysis_in,
         canon = {k: v for k, v in attempt.items() if k not in S3.LOCAL_ONLY_KEYS}
         claim_commit = claim["shared_claim_commit"]
         parents = S3._parents(git, tip)
+        first_claim = git.show(claim_commit, "claim.json")
         c["C5"] = local_names == names and set(attempt) == S3.ATTEMPT_RECORD_KEYS and attempt["step"] == STEP \
             and attempt["status"] == "completed" and attempt["prereg_sha256"] == digest \
             and attempt["prereg_id"] == S3.PREREG_ID and set(fc) == S3.FINAL_CHECK_KEYS \
@@ -793,6 +828,8 @@ def _completed_checks(git, repo, digest, ext, record, out, main_in, analysis_in,
             and tree == ["attempt.completed.json", "claim.json"] \
             and S3._blob_json(git, tip, "attempt.completed.json") == canon \
             and S3._blob_json(git, tip, "claim.json") == local_claim \
+            and first_claim is not None and first_claim == git.show(tip, "claim.json") \
+            and S3._blob_json(git, claim_commit, "claim.json") == local_claim \
             and parents == [claim_commit] and S3._parents(git, claim_commit) == [head] \
             and git.out("ls-tree", "--name-only", claim_commit).split() == ["claim.json"] \
             and all(claim[k] == approval[k] for k in ("go", "measurement_commit", "environment", "checked_files",
@@ -801,7 +838,14 @@ def _completed_checks(git, repo, digest, ext, record, out, main_in, analysis_in,
             and claim["inputs"]["result_sha256"] == attempt["public"]["result_sha256"]
     except (TypeError, ValueError, KeyError, AttributeError, AttemptRefused):
         c["C5"] = False
-    c["C6"] = sealed_matches is True and isinstance(fc, dict) and ext.get("sealed_dir_bytes") == fc.get("sealed_bytes")
+    try:                                                   # 公開した検算の記録の SHA-256 と、封印の実のファイル（バイトの SHA-256 だけ）
+        body = out / "sealed" / RECHECK_NAME
+        recheck_ok = stat.S_ISREG(os.lstat(body).st_mode) and \
+            G.sha256_file(body) == attempt["public"]["recheck_sha256"]
+    except (OSError, TypeError, KeyError):
+        recheck_ok = False
+    c["C6"] = sealed_matches is True and recheck_ok and isinstance(fc, dict) and \
+        ext.get("sealed_dir_bytes") == fc.get("sealed_bytes")
     nums = [ext.get(k) for k in ("wall_seconds_to_exit", "ru_maxrss_bytes_tree", "max_session_rss_sum_bytes",
                                  "max_process_hwm_bytes", "monitor_self_maxrss_bytes", "out_dir_bytes",
                                  "sealed_dir_bytes", "disk_total_bytes")]
@@ -811,8 +855,11 @@ def _completed_checks(git, repo, digest, ext, record, out, main_in, analysis_in,
             and ext["wall_seconds_to_exit"] >= fc["wall_seconds"] - 0.0005
     except (TypeError, KeyError):
         c["C7"] = False
-    within = MON.monitor_limits_within(ext, limits, fc if isinstance(fc, dict) else {})
-    within["disk"] = within["disk"] and accept_disk
+    if limits is None:                                     # 承認した上限が読めなければ、どの上限も確かめられない
+        within = {k: False for k in MON.LIMIT_KEYS}
+    else:
+        within = MON.monitor_limits_within(ext, limits, fc if isinstance(fc, dict) else {})
+        within["disk"] = within["disk"] and _accept_disk(scopes, monitor_stdout, monitor_stderr, limits)
     c["C8"] = all(v is True for v in within.values())
     return c, within
 
@@ -833,7 +880,7 @@ def accept(argv: list[str] | None = None) -> int:
     dest.mkdir(parents=True, exist_ok=False)
     os.chmod(dest, 0o700)
     acc, files = acceptance(repo=args.repo.resolve(), record=args.record.resolve(), out=args.out.resolve(),
-                            main_in=args.main_input.resolve(), analysis_in=args.analysis_input.resolve(),
+                            main_in=args.main_input, analysis_in=args.analysis_input,       # monitor と同じ道（resolve しない）
                             monitor_exit=args.monitor_exit, monitor_stdout=args.monitor_stdout,
                             monitor_stderr=args.monitor_stderr)
     G.write_exclusive(dest / "acceptance.json", acc)
