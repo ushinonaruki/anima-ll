@@ -1,0 +1,400 @@
+{
+  "step": "capacity",
+  "prereg_id": "experiments/0045_k4_forward_gate/study3_preregistration.json v0.2",
+  "prereg_sha256": "9f18939ab9509fb68a80be4bd928caf30ceb26a5229bd7378fe9517e28a6f642",
+  "go": null,
+  "measurement_commit": "2b07f6001edf6dbaca9b7c0316921d905e78a2df",
+  "checked_files": {
+    "declaration": "898394b45ef09458510172b50888a0c570653dfae7325e8e0fa6135c84fc6fbe",
+    "fixed_before_gate": "360bbf95bc6435f5baa163bd470bc1ad2f1f7058b91d587467fd6f7eee852bc1",
+    "K4_manifest": "dc3beaa37455e501e8085e8bf11baf06731540959fc56ff62c531f6a3cead235",
+    "K3_manifest": "b07dd2f8fa906e16279202d8539c5bf1e67d826d8eec9b04a10da8aa99277dfd",
+    "declaration_0038": "e612efc5e6b084e1712520de64a877e0dd477d737b88695252f4cc234a64e1cb",
+    "preregistration": "9f18939ab9509fb68a80be4bd928caf30ceb26a5229bd7378fe9517e28a6f642"
+  },
+  "tool_files": {
+    "experiments/0045_k4_forward_gate/study3.py": "461a66ad7147d2ce84c535f242a5ff18bf80349592f56d473e62c9ca44cd6a6c",
+    "experiments/0045_k4_forward_gate/study3_measure.py": "406396cab3e036b51e2792d902d1d0c855db98ca0e0bc318b2f15c6a51ac169b",
+    "experiments/0045_k4_forward_gate/study3_checks.py": "6c028400fac7b7c82e718613937243a3df50322b4e33f446804917cf3276da1f",
+    "experiments/0045_k4_forward_gate/study3_analysis.py": "18b31611419ed231afe1a4c86778b81d0c4253a18522868c1a3f265e82653529",
+    "experiments/0045_k4_forward_gate/monitor_0045.py": "7dad0ae8ce9c59e0ced75d9b0995293416e055510c98f4fb5ed1d40d90d858ae",
+    "experiments/0045_k4_forward_gate/run_study3_contract.py": "920e9e044b849e02e0695dd4c0492f2937f137beaf611a97ac44239f3bbd329a",
+    "experiments/0045_k4_forward_gate/seed_recheck_0045.py": "1c1a6ca81369d591cb5fa143f929afb9b7c36a54d3e5cf0ca3d3f16152ba1652",
+    "experiments/0045_k4_forward_gate/run_contract_seeds.py": "160345dd453d9e3e04b9dea840cb38be826502565eb54b8a8d07f56a88668804",
+    "experiments/0045_k4_forward_gate/gate.py": "454366d0a5abf08a219ee16efe26647b1f727e83ab8b3d9be4aeb30785851999",
+    "experiments/0045_k4_forward_gate/k4.py": "021295aaf3ef0332b0655ca82ff3b670cbc88156a4148213e9cf2c53a52d74b5",
+    "experiments/0042_as2b_rule_weight_transplant/measure.py": "81581b14a033b6fe7056b9c199d3c2d8eaef5b8e540716b312c25b4be098ff6a",
+    "experiments/as2b_choice/as2b.py": "f628fc7d505084bb8366b175115cd70ee95eab493369f1216a6adb4c1421a6fd",
+    "experiments/as1_closed_loop/as1.py": "6337750021b54d8fcdf05eb510ac0c7f388c4f50952116bbbb13ad4ce18b114a"
+  },
+  "monitor_sha256": "7dad0ae8ce9c59e0ced75d9b0995293416e055510c98f4fb5ed1d40d90d858ae",
+  "environment": {
+    "python": "3.13.18",
+    "implementation": "CPython",
+    "machine": "x86_64",
+    "system": "Linux",
+    "pyyaml": "6.0.3"
+  },
+  "seeds": [
+    39453,
+    39460
+  ],
+  "seed_recheck": {
+    "use": "capacity",
+    "range": [
+      39453,
+      39460
+    ],
+    "result": "no_overlap",
+    "checked_at_commit": "2b07f6001edf6dbaca9b7c0316921d905e78a2df",
+    "checked_at": "2026-12-16T22:51:19+09:00",
+    "method": "study3.prepare が札の前に使う gate.scan_seed_mentions（正本の全 branch の先端の .py・.json・.yaml・.yml・.md・.toml・.txt・.csv）に加え、全ファイルの型での git grep（全 branch の先端）、git log --remotes=origin -G（全履歴）、正本の claims の ref（git ls-remote）、vault の台帳、手元の許した根での seed_recheck_0045.py。数は語の境界で照合（範囲の 8 つの数）。封印・実行の場所・原記録・資格情報は対象に入れない（許した根の外。名で除く場所にも入らない）",
+    "known_non_seed_mentions": [
+      {
+        "path": "docs/n6-configuration-candidates-f2-review.md",
+        "numbers": [
+          39460
+        ],
+        "reason": "f-2 の判断資料の seed の範囲の表記（容量の試験の合成 39451〜39460）。走らせた記録ではない"
+      },
+      {
+        "path": "experiments/0045_k4_forward_gate/README.md",
+        "numbers": [
+          39453,
+          39460
+        ],
+        "reason": "③ の設計の表と seed の範囲の表記（容量の試験 39453〜39460）。走らせた記録ではない"
+      },
+      {
+        "path": "experiments/0045_k4_forward_gate/STUDY3_TOOL.md",
+        "numbers": [
+          39453,
+          39460
+        ],
+        "reason": "③ の道具の文書の段の表（capacity 39453〜39460）。走らせた記録ではない"
+      },
+      {
+        "path": "experiments/0045_k4_forward_gate/TOOL.md",
+        "numbers": [
+          39460
+        ],
+        "reason": "関門の道具の文書の範囲の表記（39451〜39460）。走らせた記録ではない"
+      },
+      {
+        "path": "experiments/0045_k4_forward_gate/approvals/capacity_check.json",
+        "numbers": [
+          39453,
+          39460
+        ],
+        "reason": "関門の容量の確かめの承認の記録の、範囲の表記と既知の出現の理由の文（③ の容量の範囲は使わない旨を含む）。走らせた記録ではない"
+      },
+      {
+        "path": "experiments/0045_k4_forward_gate/approvals/gate.json",
+        "numbers": [
+          39453,
+          39460
+        ],
+        "reason": "関門の承認の記録の、③ の seed（容量 39453〜39460 を含む）を使わない旨の文。走らせた記録ではない"
+      },
+      {
+        "path": "experiments/0045_k4_forward_gate/fixed_before_gate.json",
+        "numbers": [
+          39453,
+          39460
+        ],
+        "reason": "seeds_reserved の容量の試験の予約と、execution_rules・resource_limits の容量の試験の規則の文"
+      },
+      {
+        "path": "experiments/0045_k4_forward_gate/study3_preregistration.json",
+        "numbers": [
+          39453,
+          39460
+        ],
+        "reason": "seed_recheck の容量の範囲、照合の範囲と正規表現の記述、次の段の表記。走らせた記録ではない"
+      },
+      {
+        "path": "tests/integration/test_k4_study3_0045.py",
+        "numbers": [
+          39453
+        ],
+        "reason": "脳を組み立てないテスト：step_seeds の容量の範囲の期待値（range(39453, 39461)）。本体を走らせない"
+      },
+      {
+        "path": "experiments/0045_k4_forward_gate/approvals/study3_capacity.json",
+        "numbers": [
+          39453,
+          39460
+        ],
+        "reason": "この承認の記録（seeds・range・この欄・範囲の記述）"
+      }
+    ],
+    "scopes": {
+      "branch_tips": "正本の全 223 branch の先端（main 2b07f60 の時点）：道具の照合（gate.scan_seed_mentions）の出現は、known_non_seed_mentions のうちこの承認の記録を除く 9 つの道だけ。全ファイルの型の git grep でも、出現する道は同じ 9 つ（どれも main にあり、道ごとの branch の数は 3〜11）。記録・結果・ログの類での出現なし。この承認の記録の branch では、この記録そのものが 10 番目の道になる",
+      "history": "git log --remotes=origin -G で、範囲の数の行を変えた commit は 15：設計（8a228f6・7ef1fb2）、f-2 の判断資料（a86c21d）、関門の道具とテスト（9dec409・c0f0a25）、関門の容量の確かめと関門の承認の記録（2044fdb・33e4b0a・044d2e1）、③ の事前登録（3b49464・705243b）、③ の道具と契約テスト（b039281）、札の commit（7f11ba6 関門の容量の確かめ、57f0b05 関門、4cddbcc 組②、67f8870 組①。木が claim.json だけなので、親との差分で既存のファイルが消えたように見える）。どれも設計・道具の文書・承認の記録・脳なしテストの範囲の表記と札の木の形で、attempts・結果・実行の記録での出現なし",
+      "claims": "正本の refs/heads/claims/ は 4 件（git ls-remote）：0045-k4-forward-gate/capacity_check/898394b4…（先端 9443f8e6ae391cbd49c2852c05ffcbd1313862a8、関門の容量の確かめ）、0045-k4-forward-gate/gate/898394b4…（先端 61931c3475367aec45a1f66cadb1fa101eb3550c、関門）、0045-k4-study3/contract/a4043342…（先端 17271cbce0d5cc08a8d672814503013b971c88ee、組①）、0045-k4-study3/contract/f65ddc50…（先端 1ee913478aeb794b4f4f8522a9ba119f227e7e71、組②）。③ の段（capacity・smoke・main・analysis）の札はない",
+      "ledger": "vault（c34fc37）の Anima-ll の BLACKBOARD（現在地・議論履歴・監査台帳・進捗履歴）の出現は、容量の範囲の予約・設計・事前登録・審査と承認の起案の指示・未承認の一覧の範囲の表記（「容量39453〜60」「容量seed39453〜39460（8個体×29系）」の類）だけ。容量の試験を走らせた記録・GO はない",
+      "local_runs": "seed_recheck_0045.py（2026-12-16 22:51:19 JST）で、許した根・対象を /home/claude/wt/k4（測定の commit 2b07f60 の作業木。この段を走らせる場所）と /home/claude/obsidian-vault（台帳）だけにして照合：読んだ通常のファイル 3,993、バイナリとして飛ばした 1,573、名で除いた場所 26（.git・__pycache__・.pytest_cache・sealed・資格情報の名）、symlink 0、別名の疑い 0、読めない 0。出現は 13 の道で、上の 9 つの道の作業木の写しと vault の台帳 4 つだけ（no_unknown）。記録は /home/claude/0045-study3-capacity-precheck-2b07f60（0700）。実行・封印・原記録の場所（関門と関門の容量の確かめの場所、組①・組②の出力と console、組①の一時の場所）は許した根の外で、開かず、名前も数えない。③ の容量の段の札は正本になく、study3.py の容量の段を --execute で起動したことはない。seed を使わないテストは段の seed を手で作った番号（容量は 5・6。make_test_fixed）に置き換えるので、テストの一時の場所に容量の範囲の実行はない"
+    }
+  },
+  "prior_acceptance": {},
+  "contract_tests": {
+    "suite": {
+      "go": "https://github.com/ushinonaruki/anima-ll/pull/229#issuecomment-7763158444",
+      "acceptance": "https://github.com/ushinonaruki/anima-ll/pull/229#issuecomment-7767321603",
+      "run_commit": "2b07f6001edf6dbaca9b7c0316921d905e78a2df",
+      "claim_digest": "a404334243f96ddd527ce532c2ae1056f2224c12d28884858aaff4895221b00e",
+      "result_commit": "17271cbce0d5cc08a8d672814503013b971c88ee"
+    },
+    "study3_seeds": {
+      "go": "https://github.com/ushinonaruki/anima-ll/pull/228#pullrequestreview-6335687776",
+      "acceptance": "https://github.com/ushinonaruki/anima-ll/pull/228#pullrequestreview-6336090723",
+      "run_commit": "a706823d87e1c5ad890d1813c2081cd9492b8af5",
+      "claim_digest": "f65ddc5026228c4d7189ab7ef6a91fad70ae8610df5ee5701710bd97964e078b",
+      "result_commit": "1ee913478aeb794b4f4f8522a9ba119f227e7e71"
+    },
+    "gate_seeds": {
+      "reuse_of": "#222",
+      "acceptance": "https://github.com/ushinonaruki/anima-ll/pull/222#issuecomment-7506228151",
+      "run_commit": "c0f0a256e010bff738924b4a777b2dd3f4f44d02",
+      "names_sha256": "e6f0c375e161b49e621afd8031f326f0f53ff5c3ade0c6f71b240658ac756dc1",
+      "count": 54
+    }
+  },
+  "procedure": {
+    "version": "study3 capacity v1（2026-12-16、Claude。関門の承認の記録 v2 の手順（直前の照合・dry run・背景の実行・outcome_classes・外部の記録・C1〜C8・盲検・保全）を、③ の共通の monitor（monitor_0045.py。リポジトリの道具で、承認の記録に source を埋め込まない）と受理（monitor_0045.py accept）に合わせ、段の違い（seed・上限・公開の出力）だけを書いた。事前登録の reuse_plan.items[4]）",
+    "go_rule": "go 欄は、この PR への容量の試験の明示の技術 GO の URL（pullrequestreview か issuecomment）だけを入れ、その一行の差分を確かめてからマージする（#224・#225 と同じ）。go が null の間は、道具が承認の記録の照合（go）で止まり、走らない",
+    "scope": "③ の容量の試験だけ：seed 39453〜39460（8 個体 × 全 29 系 ＝ 232 系、237,800 Pulse）。本番を既定の資源の上限の中で実施できるかを判断するための工程で、研究の結果を調べない。最大 RSS（各・和）・時間・記録の大きさだけを測って出し、現象の量や行動・重み・判定の量を計算・表示しない（固定の設計の execution_rules.capacity）。測定の commit 2b07f60 の道具・値・系・判定を変えない。この段で一度だけ。smoke・本番・解析・独立の検算と、OP1 の組の走らせ直しは含まない",
+    "run_location": {
+      "machine": "Claude のクラウドの作業環境（Linux x86_64、2 CPU、MemTotal 8,413,282,304 バイト・MemAvailable 8,002,752,512 バイト（2026-12-16 22 時台 JST））。environment の欄が道具の current_environment と同じ（kernel は欄にない）",
+      "effective_cgroup": "monitor_0045.effective_cgroup の読み（2026-12-16）：v1 の memory 階層が読め、自分の階（作業環境のプロセスの階）の上限 6,265,798,656 バイト、祖先の階は上限なし、余裕の最小 6,150,295,552 バイト ≥ 4 GiB、hidden_ancestors は偽。v2 の統合の階層に memory の制御はない。monitor は起動の前に同じ読みを繰り返し、読めない・途中の階がない・祖先が見えない・余裕が 4 GiB より小さいときは起動しない",
+      "disk": "空き 2,034,720,768 バイト（2026-12-16 23 時台）。monitor は起動の前に、記録の上限 1,000,000,000 ＋ 余裕 500,000,000 ＝ 1,500,000,000 バイトの空きを要る（--out の親 ＝ run_dir の装置で計る）。これに保全の余裕 100,000,000 バイト（受理の出力・記録の PR・vault の作業を、封印と原記録を消さずに残したまま行う分）を足し、commands 0 の空きが 1,600,000,000 バイト以上のときだけ進む。足りなければ起動せず報告する。この段のための削除はしない（今の空きで足りる）。どの削除も別の判断（disk_plan）",
+      "worktree": "/home/claude/wt/k4（既存の作業木の再利用。第一候補の指示による。/home/claude/anima-ll の .git の worktree で、組①を走らせた場所。新しい clone は作らない（約 0.93 GB を要り、空きが足りなくなる）。GO の反映とマージの後に、HEAD をこの承認の記録のマージ後の正本の main にする（測定の commit から変わるのは、この承認の記録だけ）",
+      "run_dir": "/home/claude/run0045-study3-capacity：まだない（2026-12-16 に確かめた）。commands 1 で mkdir -m 700 で作る。下のすべてをこの中に置く（作業木の外）",
+      "out": "/home/claude/run0045-study3-capacity/out：study3.py の --out（走らせる前はない。封印 out/sealed と公開の報告 out/public_report.json は道具が作る）",
+      "precheck": "/home/claude/run0045-study3-capacity/precheck：commands 2 の手元の seed の照合の記録（seed_recheck_0045.py の --record と --known）",
+      "dryrun_record": "/home/claude/run0045-study3-capacity/dryrun：直前の確かめ（--no-execute）の monitor の記録（monitor が 0700 で作る）",
+      "external_record": "/home/claude/run0045-study3-capacity/external：容量の試験の monitor の記録（monitor が 0700 で作る。走らせる前はない）",
+      "accept_dest": "/home/claude/run0045-study3-capacity/accept：受理の出力（acceptance.json と records_for_main/。accept が 0700 で作る）",
+      "streams": "/home/claude/run0045-study3-capacity/monitor_<dryrun|run>_std<out|err>.txt・monitor_<dryrun|run>_exit.txt・accept_std<out|err>.txt・accept_exit.txt：monitor と受理の標準出力・標準エラーと終了の値。monitor の stdout・stderr と受理の stderr は中身を見ず、大きさ（空かどうか）だけを確かめる",
+      "local_records": "道具の手元の札と結末は /home/claude/wt/k4/experiments/0045_k4_forward_gate/attempts/study3-capacity-*.json（追跡されないファイル）に書かれる。原本として保全し、動かさない・消さない・書き換えない。これがあるので wt/k4 からは次の段を走らせない（check_checkout が拒む）。smoke の作業木は smoke の承認の記録で決める"
+    },
+    "environment_variables": {
+      "inherited_names": [
+        "PATH",
+        "HOME",
+        "TZ",
+        "TMPDIR",
+        "TMP",
+        "TEMP",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "NO_PROXY",
+        "no_proxy",
+        "SSL_CERT_FILE",
+        "REQUESTS_CA_BUNDLE",
+        "CURL_CA_BUNDLE",
+        "GIT_SSL_CAINFO",
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "GH_NO_UPDATE_NOTIFIER",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_KEY_0",
+        "GIT_CONFIG_KEY_1",
+        "GIT_CONFIG_KEY_2",
+        "GIT_CONFIG_VALUE_0",
+        "GIT_CONFIG_VALUE_1",
+        "GIT_CONFIG_VALUE_2",
+        "GIT_ASKPASS",
+        "GIT_TERMINAL_PROMPT"
+      ],
+      "fixed": {
+        "LC_ALL": "C.UTF-8",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONNOUSERSITE": "1"
+      },
+      "rule": "env -i で、名前の一覧の変数だけを今の環境から継ぎ（値は記録しない・出さない）、fixed を足す。monitor と受理は python3 -I で走らせ、monitor が study3.py を同じ python の -I で起動する（関門の v2 と同じ）",
+      "git_config_check": "走らせる前に、git の設定の名前だけを確かめる（値は出さない）。GIT_CONFIG_KEY_0〜2 が credential.interactive・url.https://github.com/.insteadOf・url.https://github.com/.insteadOf の接続の設定だけ。global・system・共通の .git の local の設定の名前に core.hooksPath・include・includeIf・alias・core.sshCommand・core.fsmonitor がない。共通の .git（/home/claude/anima-ll/.git）の hooks に .sample のほかがない（どれも 2026-12-16 に確かめた）。commit-tree は commit.gpgsign の設定でも署名しない。どれかが違えば seed に触れずに止まる"
+    },
+    "commands": [
+      "0 GO の反映とマージを確かめた後、走らせる直前の再照合（seed に触れない）：vault を pull して現在地・議論履歴・監査台帳を読み直す。正本の main がこの承認の記録のマージ後で、測定の commit 2b07f60 から main までの変更が approvals/study3_capacity.json だけ。go がこの PR への明示の技術 GO の URL。正本の claims は seed_recheck.scopes.claims の 4 件のままで、③ の段（capacity・smoke・main・analysis）の札がない。どれかが合わなければ止まり、報告する（not_started）",
+      "1 git -C /home/claude/wt/k4 fetch origin、git -C /home/claude/wt/k4 checkout --detach origin/main（HEAD がこの承認の記録のマージ後の正本の main）。git status --porcelain --untracked-files=all が空、ignored は __pycache__ だけ（道具の stray_files が許すもの）、attempts に study3- の記録がない。git_config_check。mkdir -m 700 /home/claude/run0045-study3-capacity（まだない場所）",
+      "2 直前の照合を道具の関数で行う（env -i <名前の一覧の変数だけ（値は今の環境から）> LC_ALL=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 python3 -I -B で wt/k4 の study3.py・gate.py・monitor_0045.py を読み込む。seed に触れない）：study3.check_approval が問題なし（go を含む）、study3.verify_gate_pass が問題なし（関門の valid_pass）、contract_problems が問題なし（OP1 の三つの組。名前を集め直さない）。seed_recheck の 5 つの範囲を照合し直す：その時点の全 branch の先端で gate.scan_seed_mentions と check_seed_mentions（承認にない出現 0）と全ファイルの型の git grep、git log --remotes=origin -G、claims の ref、vault の台帳、手元は seed_recheck_0045.py を同じ許した根・対象（/home/claude/wt/k4 と /home/claude/obsidian-vault）で走らせ、記録を /home/claude/run0045-study3-capacity/precheck に置く。台帳・この PR の記述による新しい出現は、範囲の表記・審査・承認の記述だと行を見て確かめて known に足し、その一覧を報告に書く。確かめられない出現があれば止まる。monitor_0045.effective_cgroup の余裕 ≥ 4 GiB、MemAvailable ≥ 4 GiB、空き ≥ 1,600,000,000 バイト。どれかが合わなければ止まる（not_started）",
+      "3 直前の確かめ（seed に触れない・札を作らない）：cd /home/claude/wt/k4 && env -i <名前の一覧の変数だけ（値は今の環境から）> LC_ALL=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 python3 -I experiments/0045_k4_forward_gate/monitor_0045.py --repo /home/claude/wt/k4 --step capacity --approval experiments/0045_k4_forward_gate/approvals/study3_capacity.json --out /home/claude/run0045-study3-capacity/out --record /home/claude/run0045-study3-capacity/dryrun --no-execute > /home/claude/run0045-study3-capacity/monitor_dryrun_stdout.txt 2> /home/claude/run0045-study3-capacity/monitor_dryrun_stderr.txt; echo $? > /home/claude/run0045-study3-capacity/monitor_dryrun_exit.txt。期待：monitor の終了の値 0、monitor の stdout・stderr が空（大きさだけ）、external.json の started が真（refused の欄がない）・exit_code が 0・tool_stdout_category が not_json・tool_stderr_category が empty・stopped_by_monitor が null・monitor_verdict が clean、--out がない、手元の attempts に study3-capacity の記録がない、正本に ③ の容量の札がない。違えば止まり、区分だけを報告する（not_started。原因を自分で直して続けない）",
+      "4 一度だけ：cd /home/claude/wt/k4 && env -i <名前の一覧の変数だけ（値は今の環境から）> LC_ALL=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 python3 -I experiments/0045_k4_forward_gate/monitor_0045.py --repo /home/claude/wt/k4 --step capacity --approval experiments/0045_k4_forward_gate/approvals/study3_capacity.json --out /home/claude/run0045-study3-capacity/out --record /home/claude/run0045-study3-capacity/external > /home/claude/run0045-study3-capacity/monitor_run_stdout.txt 2> /home/claude/run0045-study3-capacity/monitor_run_stderr.txt; echo $? > /home/claude/run0045-study3-capacity/monitor_run_exit.txt（monitor が study3.py --step capacity --execute --out /home/claude/run0045-study3-capacity/out を新しいセッションで起動し、監督する）。monitor は作業環境の背景の実行として起動し（その打ち切りは 7,200 秒で、段の期限 900 秒より長い）、終了を待つ。待つ側の打ち切りや会話の区切りで monitor を中断しない",
+      "5 終了の後：(a) monitor の終了の値が 0・2・3 のどれかで external.json があるとき：そのまま 6 へ（残りのプロセスは受理が確かめる）。(b) monitor 自体が例外・中断・強制停止で終わった、終了の値が 0・2・3 でない、external.json がない・読めないとき：記録を見る前に、/proc で命令に /home/claude/run0045-study3-capacity・study3.py・monitor_0045 を含むプロセスと、そのセッションの全プロセス（どれも自分が起動したもの）を SIGKILL で止め、残りが 0 であることを確かめる。0 を確かめられなければ未確定として研究を続けず、そのまま報告する。どちらでも 6 の受理で分類する",
+      "6 受理（決めた規則だけ）：cd /home/claude/wt/k4 && env -i <名前の一覧の変数だけ（値は今の環境から）> LC_ALL=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 python3 -I experiments/0045_k4_forward_gate/monitor_0045.py accept --repo /home/claude/wt/k4 --step capacity --record /home/claude/run0045-study3-capacity/external --out /home/claude/run0045-study3-capacity/out --monitor-exit <monitor_run_exit.txt の値> --monitor-stdout /home/claude/run0045-study3-capacity/monitor_run_stdout.txt --monitor-stderr /home/claude/run0045-study3-capacity/monitor_run_stderr.txt --dest /home/claude/run0045-study3-capacity/accept > /home/claude/run0045-study3-capacity/accept_stdout.txt 2> /home/claude/run0045-study3-capacity/accept_stderr.txt; echo $? > /home/claude/run0045-study3-capacity/accept_exit.txt。読むのは、受理の stdout の一行（outcome_class と accepted）と accept/acceptance.json（study3.EXTERNAL_KEYS の欄だけ）。受理の終了の値が 0 でない・出力がない・stderr が空でないときは、分類を補わずに止まり、区分だけを報告する（受理しない）",
+      "7 報告：outcome_classes の report に決めたものだけを、この PR に報告する。accepted_completed のときだけ、--out/public_report.json の 4 つの量と extrapolation の目安との比べを出す",
+      "8 記録の PR：outcome_classes の records_for_main（accept/records_for_main/ のファイル。ないものは補わない）だけを、名前のまま experiments/0045_k4_forward_gate/attempts/ に置く commit を、wt/k4 の作業木と index に触れずに作る（一時の GIT_INDEX_FILE に origin/main の木を読み、update-index --add --cacheinfo・write-tree・commit-tree で作り、新しい branch に push する）。PR は記録だけ。not_started・refused_before_claim では作らない"
+    ],
+    "measurement_points": {
+      "public": "① 道具の公開の報告（--out/public_report.json）：完了なら prereg_sha256・step・status と、資源の 4 つの量（peak_rss_bytes・peak_rss_bytes_total・wall_seconds・sealed_bytes）だけ。無効は状態だけ、失敗は区分だけ（study3.public_report。ほかの欄を入れる口はない）。outcome_classes の accepted_completed のときだけ 4 つの量を出す",
+      "final_check_post_push": "② 手元の完了の記録の final_check（push の後の最大 RSS・時間・封印の大きさ）：上限の照合（C5・C7・C8）だけに使い、main に置かない（外部の受理の上限の真偽と手元の原本の SHA-256 で結ぶ）",
+      "external_to_exit": "③ monitor の external.json：上限の照合・監督・同一性の確かめだけに使う。出すのは reportable.external の欄だけ（標本ごとの RSS・時刻・境目の値・個体の記録の時点の RSS は出さない）",
+      "acceptance": "④ 受理の acceptance.json：分類・受理の真偽・C1〜C8・上限の各項目・監督の真偽・SHA-256 の一致"
+    },
+    "monitor_supervision": [
+      "monitor_0045.py の決めた動きのまま（STUDY3_TOOL §5。この記録で変えない）：起動の前に実効の cgroup（自分と祖先のすべての階、余裕 ≥ 4 GiB）、MemAvailable ≥ 4 GiB、空き ≥ 1,500,000,000 バイトを確かめ、満たさなければ起動しない（started 偽、終了の値 2）",
+      "上限：起動から 900 秒、見えたプロセスの VmHWM か monitor 自身の RSS が 2 GiB、セッションの VmRSS の和 ＋ monitor 自身が 4 GiB、記録の範囲（--out・--record・手元の attempts）の和 ＋ external.json の予約が 1,000,000,000 バイト。どれかを越えたら、このセッションの子より後に生まれたプロセスだけを pidfd で止め、stopped_by_monitor に区分を書く",
+      "容量が分からない（生きたプロセスの VmRSS・VmHWM がない、記録の範囲の stat の失敗、あるはずの場所の消失）ときは 0 と扱わずに止める。直接の子の終わりを 10 秒で確かめられなければ child_stopped 偽で clean にしない",
+      "終わりに monitor_verdict を書き、clean のときだけ終了の値 0（clean でなければ 3、起動の前の拒否 2、monitor 自体の異常 4）",
+      "標本は 0.05 秒ごとで、全プロセスの瞬間の和の保証ではない。新しい cgroup・暗号化は使わない"
+    ],
+    "limits_through_exit": {
+      "rule": "monitor_0045.LIMIT_RULES と ACCEPT_CHECKS の C8 の式のまま（Claude が手で変えない）。全部が上限の中のときだけ上限の中と認める。一つでも超える・欠ける（null）・確かめられないときは受理しない",
+      "values": {
+        "deadline_seconds": 900.0,
+        "per_process_bytes": 2147483648,
+        "total_bytes": 4294967296,
+        "disk_bytes": 1000000000
+      },
+      "report": "各項目と全体の真偽だけ。数は、accepted_completed のときの公開の報告の 4 つの量と reportable.external の欄のほかは出さない"
+    },
+    "completeness": "C1〜C8 は monitor_0045.ACCEPT_CHECKS の文のまま（監督・出力の区分・同一性・公開の報告・手元の記録と正本の札・封印・数の形と整合・上限）。受理（accept）が機械的に決め、Claude は足し引きしない",
+    "reportable": {
+      "rule": "outcome_classes の report に決めたものだけを出す。資源の 4 つの量は accepted_completed のときだけ。自由文・例外の文・ログの中身・封印の中身はどの分類でも出さない",
+      "tool": "① の公開の報告（accepted_completed のとき全部。ほかは状態と区分だけ）",
+      "external": [
+        "started",
+        "refused",
+        "exit_code",
+        "stopped_by_monitor",
+        "stopped_processes",
+        "remaining_after_stop",
+        "leftover_after_exit",
+        "remaining_after_leftover_stop",
+        "max_session_processes",
+        "mem_total_bytes",
+        "mem_available_bytes_at_start",
+        "disk_free_bytes_at_start",
+        "cpu_count",
+        "limits",
+        "cgroup_effective_limit",
+        "monitor_verdict"
+      ],
+      "acceptance": "acceptance.json の outcome_class・accepted・checks（C1〜C8）・limits_within・supervision の真偽、canonical_state、SHA-256 の一致の真偽",
+      "external_note": "開始前・固定の技術メタと、区分・真偽・プロセスの数の欄（monitor_0045.REPORTABLE_EXTERNAL）"
+    },
+    "outcome_classes": [
+      {
+        "class": "not_started",
+        "when": "commands 0〜3 のどれかで止まった、または monitor の起動の前の確かめで started が偽",
+        "records_for_main": "なし（記録の PR を作らない）",
+        "report": "止まった手順と区分だけ",
+        "next": "seed は未使用で、GO を消費しない。ただし同じ GO で自分から起動し直さず、起動し直すかは独立審査が決める"
+      },
+      {
+        "class": "refused_before_claim",
+        "when": "道具の終了の値が 2、正本に ③ の容量の札がない（absent）、手元に札・結末がない、残りのプロセスの確かめが成立",
+        "records_for_main": "なし（記録の PR を作らない）",
+        "report": "終了の値、stdout・stderr の区分（stderr の中身は読まない）、札と記録がないことの真偽、監督の真偽",
+        "next": "seed は未使用で、GO を消費しない。原因の扱い（stderr の解禁を含む）と起動し直すかは独立審査が決める（自分から起動し直さない）"
+      },
+      {
+        "class": "accepted_completed",
+        "when": "道具が完了（終了の値 0、stdout が json_status_completed）で、C1〜C8 がすべて真",
+        "records_for_main": "札（バイトのまま）、完了の記録から final_check を除いたもの、外部の受理の記録（study3-capacity-external-<事前登録の SHA-256>.json）",
+        "report": "公開の報告の全部（4 つの量）、C1〜C8 と上限の各項目と監督の真偽、reportable.external の欄、extrapolation の目安との比べ",
+        "next": "GO は消費済み。容量の結果の独立の受理の審査の後に、その審査の URL と main の外部の受理の記録の SHA-256 を、smoke の承認の記録の prior_acceptance に書く。容量の完了だけでは smoke に進まない"
+      },
+      {
+        "class": "not_accepted",
+        "when": "道具が完了だが、C1〜C8 のどれかが偽・確かめられない",
+        "records_for_main": "札と外部の受理の記録だけ（完了の記録は手元に保全し、SHA-256 だけを外部の受理に載せる）",
+        "report": "状態 completed、受理しないこと、C1〜C8・上限・監督の各真偽、reportable.external の欄。資源の 4 つの量は出さない",
+        "next": "GO は消費済み。走らせ直さない。扱いは独立審査が決める"
+      },
+      {
+        "class": "invalid",
+        "when": "道具の終了の値 3 で、正本の札の先端の木が [attempt.invalid.json, claim.json]、先端が手元の結末と同じ、monitor が止めていない、直接の子の終わりを確かめた、残りのプロセスの確かめが成立、monitor の stdout・stderr が空",
+        "records_for_main": "札（バイトのまま）、結末から final_check を除いたもの、外部の受理の記録",
+        "report": "状態だけ（容量の無効の公開の形）と、C1〜C8・上限・監督の真偽",
+        "next": "GO は消費済み。走らせ直さない。封印した技術の記録を読むかを含め、独立審査が決める"
+      },
+      {
+        "class": "failed",
+        "when": "道具の終了の値 4 で、invalid と同じ監督と札の条件（木が [attempt.failed.json, claim.json]）",
+        "records_for_main": "札、結末（書いたまま）、外部の受理の記録",
+        "report": "失敗の区分（resource_limit・exception）だけと、監督の真偽",
+        "next": "GO は消費済み。走らせ直さない。扱いは独立審査が決める"
+      },
+      {
+        "class": "unconfirmed",
+        "when": "正本の札を取得できない（canonical_state が unknown）、直接の子の終わりを確かめられない、残りのプロセスを確かめられない、など上のどれにも当たらない",
+        "records_for_main": "札（手元にあれば）と外部の受理の記録だけ",
+        "report": "状態だけ",
+        "next": "遠隔に札ができた可能性を否定できないので、GO は再使用しない。研究を続けず、独立審査が決める"
+      },
+      {
+        "class": "monitor_abnormal",
+        "when": "monitor の記録がない、または monitor の終了の値が 0・2・3 のどれでもない（commands 5 (b) の外部の確かめの後に分類する）",
+        "records_for_main": "札（手元にあれば）と外部の受理の記録だけ",
+        "report": "区分だけ",
+        "next": "札がある・分からないときは GO を再使用しない。monitor を作り直さず、独立審査が決める"
+      }
+    ],
+    "outcome_rules": [
+      "分類は、結果の前に決めたこの表と受理（monitor_0045.py accept）の機械的な照合だけで決める。結果を見て分類を変えない",
+      "存在しない札・結末の記録・external.json・SHA-256 を補って作らない。ないものは外部の受理の記録で欠落として示す",
+      "main に置くのは accept が records_for_main/ に書いたものだけ。正本の札の blob を写して手元の記録の代わりにしない",
+      "原記録（封印、手元の札と結末、external.json、dryrun、monitor と道具と受理の出力、precheck）はすべて保全する"
+    ],
+    "records_for_main": "outcome_classes の各分類の records_for_main による（monitor_0045.RECORDS_FOR_MAIN と同じ。いつも 3 ファイルとは限らない）",
+    "extrapolation": {
+      "status": "判断材料（新しい合否の基準ではない。容量の試験は固定の上限の中の 4 つの量を出すだけ）",
+      "basis": "本番は 200 個体で、容量の 8 個体の 25 倍。worker は一つのプロセスで個体を順に流すので、単純な比例の外挿では、時間と封印の大きさは約 25 倍、最大 RSS（各・和）は同じ程度と見込む",
+      "guide": "本番の上限（90 分 ＝ 5,400 秒、各 2 GiB、和 4 GiB、記録 1,000,000,000 バイト）に比例の外挿で当たる容量の値の目安は、wall_seconds 216 秒、sealed_bytes 40,000,000 バイト。RSS は本番でも同じ上限",
+      "limits_of_extrapolation": [
+        "8 個体の標本で、個体による時間・大きさの差の裾は分からない",
+        "札の前の fetch・全 branch の seed の照合・push などの固定の時間は個体の数に比例しない（時間を過大に見込む側）",
+        "封印の圧縮の比は個体で違いうる",
+        "200 個体を流すあいだのメモリの増え方は、8 個体では見えない",
+        "作業環境の負荷やディスクの速さは実行の時で違いうる",
+        "解析と独立の検算の時間・メモリは、この段では測らない。解析と検算の記録の範囲は本番の封印を含むので、本番の封印は 1,000,000,000 バイトより余裕をもって小さい必要がある"
+      ],
+      "use": "smoke（6 個体、上限 15 分）と本番に進めるかは、容量の試験の独立の受理と、各段の承認の記録の審査で、この目安と限界を合わせて判断する"
+    },
+    "disk_plan": {
+      "now": "空き 2,034,720,768 バイト。各段の monitor は起動の前に 1,500,000,000 バイトの空きを要り、封印と原記録は消さない。解析の起動のときにも本番の封印を残したまま 1,500,000,000 バイトが要るので、本番の前の空きは少なくとも 1,500,000,000 ＋ 本番の記録の大きさ ＋ 保全の余裕が要る",
+      "estimate": "容量の試験の sealed_bytes と記録の範囲の和から本番の記録を見込み、smoke と本番の承認の記録で、それまでの空きの確保を決める（この段では削除しない）",
+      "candidates_proposal_only": [
+        "組②の専用作業木 /home/claude/wt/s3-contract-a706823（926,542,418 バイト、2026-12-16。組②を走らせた worktree。組②の出力・console・札・結果はその外）",
+        "組①の実行の一時の場所 /tmp/pytest-of-root/pytest-0（約 420 MB。組①の出力 --out・console とは別）"
+      ],
+      "checks_before_any_deletion": "消す前に、実パス（symlink・bind mount でない）、所有、worktree なら HEAD が正本の祖先、git status --porcelain に変更・未追跡がない、ignored が __pycache__ などの生成物だけ、stash・push していない commit と ref がない、中に封印・実行の記録・照合の記録・札・保全物がないことをすべて確かめる。満たさない・確かめられないときは消さない。どの削除も別の明示の判断の後だけ",
+      "never_delete": "wt/k4（この段の手元の原記録を持つ）、すべての封印・実行の記録・照合の記録、組①の出力と console、組②の出力と console、関門と関門の容量の確かめの場所、正本の札"
+    },
+    "preservation": {
+      "this_step": "この段の封印・原記録（/home/claude/run0045-study3-capacity の out・external・dryrun・accept・precheck・出力のファイルと、wt/k4 の attempts の手元の記録）は、同じ作業環境に盲検のまま保全する（run_dir 0700。封印の 0700／0400 は道具が作る。権限を変えない・上書きしない・消さない）。容量の封印は後の段の入力ではなく、main に置く記録（札・結末・外部の受理）と SHA-256 で結ぶ。作業環境の回収などで失われたら、その事実を記録して報告し、走らせ直さない（記録した SHA-256 は保全の代わりではない）",
+      "main_to_recheck": "本番 → 解析 → 独立の検算の非公開の継続保全（本番の封印は解析と検算の入力）は、本番の GO の前に本番の承認の記録で決める。候補は (a) 本番の受理の直後に解析、解析の受理の直後に検算の GO を受け、同じ作業環境で続ける、(b) (a) に加え、本番の封印の場所を、中身を読まずにバイトのまま利用者の計算機の非公開の場所に写し、両側の SHA-256（ファイルごとと Sealed.digest）が同じことを確かめる（利用者の計算機がつながっていて、写す先が許されているときだけ）。容量の試験の sealed_bytes で本番の封印の大きさを見込み、(b) ができる大きさかもそこで確かめる",
+      "permission_change_done": "2026-12-16 22:43:59 JST：組①の出力 /home/claude/0045-study3-contract-suite-2b07f60 の権限を 0755 → 0700 にした（受理 #7767321603 の 3）。前に、実パスがこの道と同じで道の中に symlink がない、所有 root、これを指す symlink がない（深さ 3）、bind mount でない、を確かめた。inode・mtime・中身は変えていない（中の sealed 0700・ファイル 0400×3・0644×3 のまま）",
+      "permission_change_proposal": "組②の出力 /home/claude/0045-study3-contract-seeds-a706823 も 0755（変えていない）。同じ確かめの後に 0700 にすることを提案する（中身は変えない）"
+    },
+    "blinding": [
+      "固定の設計の execution_rules.capacity をそのまま守る：最大 RSS・時間・記録の大きさだけを出し、行動・重み・判定・現象の量（本体ごと・世界ごと・規則ごと・時間による変化・進み具合・個体ごとの可否）を計算・表示しない",
+      "見る・出すのは：① の公開の報告（accepted_completed のとき）、reportable の欄、C1〜C8・上限・監督の各真偽、手元の記録の形と正本の札の照合の結果だけ",
+      "道具の stderr、monitor の stdout・stderr、道具の stdout の写し（tool_stdout.txt。公開の報告との一致は受理が機械的に確かめる）、worker のログ、封印の中の記録、受理の stderr は、人も AI も読まない・転送しない（区分・空かどうか・SHA-256 の一致だけ）。封印の権限を変えず、消さない。中身の解禁は別の判断",
+      "道具の札と結末の commit の時刻・記録の started_at・recorded_at は、道具の作りとして正本に載る。ここでは出さない・使わない"
+    ],
+    "one_time": [
+      "seed 39453〜39460 は、この段で一度だけ。完了でない・受理しない・monitor が止めた場合も、新しい独立の判断なしに走らせ直さない",
+      "GO の消費：not_started と refused_before_claim（札の前の純粋な拒否。正本にも手元にも札がない）は seed を使っておらず、GO を消費しない。ただし同じ GO で自分から起動し直さず、起動し直すかは独立審査が決める。札がある、または札があるか分からない（unconfirmed・monitor_abnormal を含む）ときは、同じ GO を再使用しない。起動した・完了した・無効・失敗・受理しない完了は消費",
+      "一度性は、道具の正本の札（refs/heads/claims/0045-k4-study3/capacity/<事前登録の SHA-256>）と手元・main の記録で守る。直前の確かめ（--no-execute）は札も seed も使わない",
+      "外部の計測は seed を足さず、道具の引数・環境・出力を変えない（monitor は起動・観察・上限を越えたときの停止だけ）"
+    ],
+    "non_claims": [
+      "final_check は push の直後で、手元の記録・公開の報告の書き込みより前。それ以後は monitor の起動から終了までの計測で補う。終了の値 0 や正本の completed だけでは受理しない",
+      "見張りと monitor は 0.05 秒ごとの標本で、標本の間の山・短命の子・全プロセスの同時の山を必ずは捉えない",
+      "正本の claims の ref は保護されていない。管理者の意図した書き換えを防ぐとは言わない",
+      "実行環境が environment の欄と違えば道具が止まる（別の計算機・別の版への移設は別の承認）",
+      "容量の試験の外挿は 8 個体からの見込みで、本番の完走の保証ではない。容量の試験は研究の結果を調べず、K4 の能力について何も示さない",
+      "手元の原本の SHA-256 は証拠の同一性を示すだけで、真偽の独立の実測ではない",
+      "main に容量の完了の記録があることだけでは smoke に進まない。smoke は容量の試験の独立の受理と、smoke そのものの承認による"
+    ],
+    "preconditions_checked": {
+      "measurement_commit": "2b07f6001edf6dbaca9b7c0316921d905e78a2df（#229 のマージ。ChatGPT が測定の commit として固定）",
+      "gate_valid_pass": "study3.verify_gate_pass が問題なし（関門の valid_pass の同一性、#226）",
+      "op1": "contract_tests の三つの組の正式な受理の記録：組①（suite）GO #7763158444・受理 #7767321603・札 a4043342…・結果 17271cb、組②（study3_seeds）GO #6335687776・受理 #6336090723・札 f65ddc50…・結果 1ee9134、組③（gate_seeds）受理 #7506228151・走らせた commit c0f0a25・54 件。study3.contract_problems（段の実行の時と同じ。名前を集め直さない）が問題なし",
+      "check_approval": "この branch で、study3.check_approval の問題は go（null）だけ"
+    }
+  }
+}
