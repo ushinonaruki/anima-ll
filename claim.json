@@ -1,0 +1,19 @@
+{
+ "kind": "suite",
+ "go": "https://github.com/ushinonaruki/anima-ll/pull/229#issuecomment-7763158444",
+ "commit": "2b07f6001edf6dbaca9b7c0316921d905e78a2df",
+ "test_files": [
+  "tests/integration/test_as1_contract.py",
+  "tests/integration/test_as2b_contract.py",
+  "tests/integration/test_as2b_rule_dependence_0039.py",
+  "tests/integration/test_as2b_weight_extremes_0040.py",
+  "tests/integration/test_as2b_rule_weight_direction_0041.py",
+  "tests/integration/test_as2b_rule_weight_transplant_0042.py",
+  "tests/integration/test_k4_gate_0045.py",
+  "tests/integration/test_k4_study3_0045.py"
+ ],
+ "collected_sha256": "0f160f27a659914355815b8bdd8cd42d08aa1a17578b0e2956f38ca26a7eff8c",
+ "collected_count": 1564,
+ "identity_before_sha256": "9c06f280872487125330da806925adc3ca1c212b8ee24073bc118491d5b77578",
+ "claimed_at": "2026-12-16T09:49:14.030587+00:00"
+}
