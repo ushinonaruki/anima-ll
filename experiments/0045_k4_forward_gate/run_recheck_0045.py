@@ -229,6 +229,25 @@ def _overlap(a: Path, b: Path) -> bool:
     return a == b or a in b.parents or b in a.parents
 
 
+def write_target_problems(target, protected, name: str, *, must_not_exist: bool = True) -> list[str]:
+    """書き込む場所を、作る・書く前に、保全する場所（封印・入力・出力）と分ける（monitor の --record・--out、accept の
+    --dest、--publish の --out で同じもの）。must_not_exist なら、target そのものがない（symlink も含めて）。既存の祖先の
+    symlink を辿った target（strict でない realpath）が、保全する場所（書いた道と、辿った道の両方）と同じでも、その中でも、
+    それを中に含むのでもない。狭い道の比較だけで、bind mount の別名・競合の対策は置かない。"""
+    if target is None:
+        return [f"{name} がない"]
+    if must_not_exist and os.path.lexists(target):
+        return [f"{name} がもうある（symlink を含む）"]
+    real = Path(os.path.realpath(target))
+    for prot in protected:
+        if prot is None:
+            continue
+        for q in {Path(os.path.abspath(prot)), Path(os.path.realpath(prot))}:
+            if _overlap(real, q):
+                return [f"{name} が、保全する場所（封印・入力・出力）と重なる"]
+    return []
+
+
 @dataclass
 class Prepared:
     seeds: range
@@ -537,9 +556,12 @@ def publish_recheck(sealed_dir: Path, dest: Path, digest: str, ctx: Context) -> 
 
     この checkout が正本の main と同じで、その main に検算の札・結末（final_check を除いた形）・外部の受理（accepted_completed）が
     あり、正本の札の先端と結び付くことを確かめる。封印の SHA-256 と検算の記録の SHA-256 が記録と同じときだけ、書く直前に main を
-    取り直して HEAD と外部の受理の記録が変わっていないことを確かめてから、バイトをそのまま --out（作業木の外の、まだないファイル）
-    に書く。解析の結果の本体の公開（study3.py --publish）とは別の処理で、どちらも、それぞれの外部の受理が main に入った後だけ。
+    取り直して HEAD と外部の受理の記録が変わっていないことを確かめてから、バイトをそのまま --out（作業木の外の、まだないファイル
+    で、検算の封印そのものもその中も指さないもの。祖先の symlink の別名を含む。最初と書く直前に確かめる）に書く。解析の結果の本体の公開（study3.py --publish）とは別の処理で、どちらも、それぞれの外部の受理が main に入った後だけ。
     """
+    separate = write_target_problems(dest, [sealed_dir], "--out")       # 何かを読む・書く前に、書く場所を封印と分ける
+    if separate:
+        raise AttemptRefused(separate[0])
     files = G.check_files(ctx.root, ctx.checked_files)
     if files["preregistration"] != digest:
         raise DeclarationMismatch("事前登録のハッシュが、照合したファイルと違う")
@@ -555,6 +577,8 @@ def publish_recheck(sealed_dir: Path, dest: Path, digest: str, ctx: Context) -> 
         raise AttemptRefused("--input（検算の封印の場所）が実のディレクトリと通常のファイルではない")
     if out.exists() or out == root or root in out.parents:
         raise AttemptRefused("--out は作業木の外の、まだないファイルにする")
+    if write_target_problems(dest, [sealed_dir], "--out"):                 # 書く直前にもう一度（同じ狭い比較）
+        raise AttemptRefused("--out が検算の封印と重なる")
     if G.Sealed(sealed_dir, 0).digest() != record["sealed_sha256"]:
         raise AttemptRefused("検算の封印の SHA-256 が、正本の検算の結末と違う")
     blob = (sealed_dir / RECHECK_NAME).read_bytes()
@@ -595,8 +619,13 @@ def monitor(argv: list[str] | None = None) -> int:
     parser.add_argument("--record", type=Path, required=True, help="この計測の記録の場所（まだない場所）")
     parser.add_argument("--no-execute", action="store_true", help="直前の確かめ：検算を --execute なしで起動する")
     args = parser.parse_args(argv)
-    repo, out, record = args.repo.resolve(), args.out.resolve(), args.record.resolve()
     main_in, analysis_in = args.main_input, args.analysis_input            # resolve しない（形を先に確かめる）
+    separate = write_target_problems(args.record, [main_in, analysis_in, args.out], "--record") + \
+        write_target_problems(args.out, [main_in, analysis_in], "--out", must_not_exist=False)
+    if separate:                                           # 書く前に拒む。拒否の記録も作らない（入力の中に作らない）
+        print(f"走らせない：{separate[0]}", file=sys.stderr)
+        return MON.EXIT_REFUSED
+    repo, out, record = args.repo.resolve(), args.out.resolve(), args.record.resolve()
     input_refusal = sealed_input_problems(main_in, "--main-input") + sealed_input_problems(analysis_in, "--analysis-input")
     record.mkdir(parents=True, exist_ok=False)
     os.chmod(record, 0o700)
@@ -876,6 +905,10 @@ def accept(argv: list[str] | None = None) -> int:
     parser.add_argument("--monitor-stderr", type=Path, required=True, help="monitor の stderr を受けたファイル（大きさだけ）")
     parser.add_argument("--dest", type=Path, required=True, help="受理の記録を書く場所（まだない場所）")
     args = parser.parse_args(argv)
+    separate = write_target_problems(args.dest, [args.main_input, args.analysis_input, args.out, args.record], "--dest")
+    if separate:                                           # 受理の判定と書き込みの前に拒む（何も作らない）
+        print(f"受理しない：{separate[0]}", file=sys.stderr)
+        return EXIT_REFUSED
     dest = args.dest.resolve()
     dest.mkdir(parents=True, exist_ok=False)
     os.chmod(dest, 0o700)

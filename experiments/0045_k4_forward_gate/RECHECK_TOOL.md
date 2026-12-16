@@ -11,7 +11,8 @@
   `study3_measure.py`・`study3_checks.py`・`study3_analysis.py`・`monitor_0045.py`・`run_study3_contract.py`・
   `seed_recheck_0045.py`）と ③ の `TOOL_FILES`、受理したテスト（`test_k4_study3_0045.py`・`test_k4_study3_0045_seeds.py`）。
   新しいファイル 3 つとこの文書を足し、README の表に 1 行ずつ足しただけ。新しい監査の工程は置かない
-- **#229 の静的審査（6350356622）の A〜C**：同じ PR で、道具自身の宣言と合わなかった経路だけを直した（§10）。研究の設計・
+- **#229 の静的審査（6350356622）の A〜C と、再審査（6353384332）の D**：同じ PR で、道具自身の宣言と合わなかった経路と、
+  書く場所が封印に重なる経路だけを直した（§10・§11）。研究の設計・
   標本・値・判定の基準・計算の方法は変えていない
 
 ## 1. ファイル
@@ -20,7 +21,7 @@
 | --- | --- |
 | `recheck_0045.py` | 検算の核。標準のライブラリだけ。本番の封印の個体の記録から、解析の結果の全ての欄を組み立て直し、解析の封印の結果と欄ごとに照らす |
 | `run_recheck_0045.py` | 走らせる口。③ の監督の部品（`study3.py`）と共通の monitor（`monitor_0045.py`）をそのまま import し、段の名前 `recheck` に結び付いた部分（承認の記録の照合・入力・worker・公開の形・受理の命令と範囲）だけを置く。`monitor`・`accept`・`--publish` の口を持つ |
-| `tests/integration/test_k4_recheck_0045.py` | seed を使わない契約テスト（112 件。§7） |
+| `tests/integration/test_k4_recheck_0045.py` | seed を使わない契約テスト（128 件。§7） |
 
 ## 2. 独立性（解析の計算関数を呼ばない）
 
@@ -120,6 +121,18 @@ python3 -I experiments/0045_k4_forward_gate/run_recheck_0045.py accept --repo <c
 python3 -I experiments/0045_k4_forward_gate/run_recheck_0045.py --publish --input <out>/sealed --out <まだないファイル>
 ```
 
+**読む封印と書く場所を分ける**（`write_target_problems`。各口で、ディレクトリを作る・ファイルを書く前に確かめ、合わなければ何も
+作らずに拒む。拒否の記録も作らない）。書く場所は、まだないこと（symlink も含めて）と、既存の祖先の symlink を辿った道が、保全
+する場所（書いた道と辿った道の両方）と同じでも、その中でも、それを中に含むのでもないこと。通常の外部の出力先は従来どおり。
+
+| 口 | 書く場所 | 保全する場所 |
+| --- | --- | --- |
+| `monitor` | `--record` | 本番と解析の封印（`--main-input`・`--analysis-input`）と `--out` |
+| `monitor` | `--out`（検算が作る。既にあってよい） | 本番と解析の封印 |
+| 検算（`--execute`） | `--out` | 本番と解析の封印（札の前の照合。§4） |
+| `accept` | `--dest` | 本番と解析の封印、`--out`（検算の封印を含む）、`--record` |
+| `--publish` | `--out` | 検算の封印（`--input`。最初と、書く直前の 2 回） |
+
 ## 5. 外部の監督と受理（`monitor_0045.py` の再利用）
 
 - `monitor`：`MON.effective_cgroup`・`MON.preflight`・`MON._supervise`・`MON.monitor_verdict`・`MON.write_record` をそのまま使う。
@@ -152,7 +165,7 @@ python3 -I experiments/0045_k4_forward_gate/run_recheck_0045.py --publish --inpu
 | 承認の記録の読み込み、OP1、前の段の完了と外部の受理の照合（`verify_prior`・`external_problems`）、関門の valid_pass、同一性（`current_identity`）、worker の見張り（`run_worker_monitored`）、結末（`_finish`・`_finish_failed`・`_write_unconfirmed`）、記録と札の名 | `study3.py` |
 | 実効の cgroup・preflight・監督・判定・上限の真偽・出力の区分・ディスクの範囲・main に置く記録 | `monitor_0045.py` |
 
-## 7. 契約テスト（`tests/integration/test_k4_recheck_0045.py`、112 件。seed を使わない）
+## 7. 契約テスト（`tests/integration/test_k4_recheck_0045.py`、128 件。seed を使わない）
 
 - 核：標準のライブラリだけ（構文木）、口が解析・確認の部品を読み込まない、設計の値が固定のファイル、閾値の表と設計のファイルの
   改変で止まる
@@ -179,6 +192,13 @@ python3 -I experiments/0045_k4_forward_gate/run_recheck_0045.py --publish --inpu
   公開の報告の検算の記録の SHA-256 だけが封印の実のファイルと違う（C6 だけが偽）
 - monitor：実物の口を monitor で通した札の前の拒否の分類（preflight の空きの確かめだけを除く）。祖先が symlink の入力を resolve
   せず、起動しない（審査 6350356622 の B）
+- 書く場所の分離（再審査 6353384332 の D）：手で作った通常のファイルの封印で、monitor の 7 種（`--record` が本番の封印の中・解析の
+  封印そのもの・祖先の symlink の別名・本番の封印を指す壊れた symlink・`--out` の中、`--out` が解析の封印の中・祖先の symlink の
+  別名）、accept の 7 種（`--dest` が本番・解析の封印の中、検算の封印の中、本番の封印そのもの、祖先の symlink の別名、解析の封印を
+  指す壊れた symlink、`--record` の中）、`--publish` の 5 種（`--out` が検算の封印の中・封印そのもの・その中の既存のファイル・
+  祖先の symlink の別名・封印を指す壊れた symlink）。どれも拒み、拒否の前後で封印と一時の場所の全てのファイル名・バイト（ディレクトリと
+  symlink を含む）が同じで、新しいファイル・ディレクトリも札もできない（`--publish` では手元の記録と main の HEAD も同じ）。前版の
+  口ではこの 15 件がすべて落ちることを確かめた。通常の外部の出力先は拒まない（名前が似ているだけの隣の場所を含む）
 
 ## 8. 限界
 
@@ -195,6 +215,8 @@ python3 -I experiments/0045_k4_forward_gate/run_recheck_0045.py --publish --inpu
   確かめるのは、正本の受理の記録と、入力の場所の名前と stat の形だけ
 - 入力の形の確かめは、根から入力までの道に symlink がないこと、中のファイルにハードリンクの別名がないことまで。bind mount の
   同じ装置の中の別名は見ない（汎用のファイルシステムの監査は置かない）
+- 書く場所の分離は、確かめた時と書く時の間の入れ替え（敵対的な競合）は対象にしない（`--publish` は書く直前にもう一度確かめる）。
+  bind mount による別名も見ない
 
 ## 9. 工程の順（`STUDY3_TOOL.md` §8 のとおり）
 
@@ -219,3 +241,15 @@ python3 -I experiments/0045_k4_forward_gate/run_recheck_0045.py --publish --inpu
 
 変えていないもの：主解析・研究設計・値・標本・判定の基準・固定の 6 つのファイル・Core・受理した ③ の道具とテスト。上限（60 分・
 各 2 GiB・和 4 GiB・二つの入力と出力で 1 GB）。新しい監督・受理の工程は置いていない。組②は走らせ直していない。
+
+## 11. 再審査 6353384332（D）への対応
+
+| 指摘 | 直したところ | 確かめたテスト |
+| --- | --- | --- |
+| D-1：monitor が入力の形を確かめた直後に `--record` を作り、それが封印の中でもよい | `write_target_problems` で、`--record` を本番と解析の封印・`--out` と、`--out` を本番と解析の封印と、作る前に分ける。合わなければ記録を作らず（拒否の記録も入力の中に作らない）、stderr に一行を出して終わる | 7 種 |
+| D-2：accept が受理の判定より先に `--dest` を作り、封印の中にも書ける | 同じ関数で、`--dest` を本番と解析の封印・`--out`（検算の封印を含む）・`--record` と、作る前に分ける | 7 種 |
+| D-3：`--publish` が封印の SHA-256 の確認の後に、その封印の中へ書ける | 同じ関数で、`--out` を検算の封印と、何かを読む前と書く直前の 2 回分ける | 5 種 |
+
+前版の口では、この 15 件がすべて落ちる（直した口では通る）。どれも、拒否の前後で封印の名前・バイトが不変で、新しいファイル・
+ディレクトリ・札もないことを確かめる。変えていないもの：研究の設計・標本・値・判定の基準・上限・固定の 6 つ・Core・受理した ③ の
+道具とテスト・核（`recheck_0045.py`）。新しい監督・受理の工程は置いていない。

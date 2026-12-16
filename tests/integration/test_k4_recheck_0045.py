@@ -1084,6 +1084,111 @@ def test_the_monitor_supervises_the_real_runner_and_its_refusal_is_refused_befor
     assert set(acc) == S3.EXTERNAL_KEYS and not (t / "acc" / "records_for_main").exists()
 
 
+# ---- 修正 D：読む封印と書く場所を分ける（monitor の --record・--out、accept の --dest、--publish の --out） ---------------
+
+def snapshot(*roots: Path) -> dict:
+    """名前・種類・バイト（ディレクトリと symlink を含み、symlink は辿らない）。手で作った封印だけに使う。"""
+    seen = {}
+    for root in roots:
+        seen[str(root)] = ("root", root.is_dir())
+        for dirpath, dirnames, filenames in os.walk(root):
+            for n in dirnames + filenames:
+                q = Path(dirpath) / n
+                seen[str(q)] = ("link", os.readlink(q)) if q.is_symlink() else \
+                    ("dir", None) if q.is_dir() else ("file", q.read_bytes())
+    return seen
+
+
+def handmade_seals(t: Path) -> tuple[Path, Path]:
+    mi, ai = t / "main" / "sealed", t / "analysis" / "sealed"
+    for d, name in ((mi, "individual_1.json.gz"), (ai, "analysis_result.json")):
+        d.mkdir(parents=True)
+        (d / name).write_bytes(b"handmade " + name.encode())
+    return mi, ai
+
+
+MONITOR_TARGETS = {   # 場合 → (--record, --out)。t は一時の場所、mi・ai は手で作った封印
+    "record_in_main": lambda t, mi, ai: (mi / "new-monitor", t / "out"),
+    "record_is_analysis": lambda t, mi, ai: (ai, t / "out"),
+    "record_via_symlink": lambda t, mi, ai: (_link(t / "lnk", mi) / "rec", t / "out"),
+    "record_dangling_symlink": lambda t, mi, ai: (_link(t / "dang", mi / "rec"), t / "out"),
+    "record_in_out": lambda t, mi, ai: (t / "out" / "rec", t / "out"),
+    "out_in_analysis": lambda t, mi, ai: (t / "rec", ai / "out"),
+    "out_via_symlink": lambda t, mi, ai: (t / "rec", _link(t / "lnk2", ai) / "out"),
+}
+
+
+def _link(path: Path, target: Path) -> Path:
+    path.symlink_to(target)
+    return path
+
+
+@pytest.mark.parametrize("case", sorted(MONITOR_TARGETS))
+def test_the_monitor_refuses_a_record_or_out_overlapping_an_input_before_writing(rrepo, monkeypatch, capsys, case) -> None:
+    t = rrepo["tmp"] / "d"
+    mi, ai = handmade_seals(t)
+    record, out = MONITOR_TARGETS[case](t, mi, ai)
+    called = []
+    monkeypatch.setattr(RR.MON, "preflight", lambda *a: called.append("preflight"))
+    monkeypatch.setattr(RR.MON, "_supervise", lambda *a: called.append("supervise") or 0)
+    before, refs = snapshot(t), claim_refs(rrepo)
+    code = RR.monitor(["--repo", str(rrepo["work"]), "--out", str(out), "--main-input", str(mi),
+                       "--analysis-input", str(ai), "--record", str(record)])
+    assert code == MON.EXIT_REFUSED and called == [] and capsys.readouterr().err.startswith("走らせない：")
+    assert snapshot(t) == before and claim_refs(rrepo) == refs                # 名前・バイト不変、新しいものも札もない
+
+
+ACCEPT_TARGETS = {   # 場合 → --dest。--out の中に検算の封印、--record に monitor の記録がある
+    "in_main": lambda t, mi, ai: mi / "new-accept", "in_analysis": lambda t, mi, ai: ai / "new-accept",
+    "in_recheck_seal": lambda t, mi, ai: t / "out" / "sealed" / "new-accept", "is_main": lambda t, mi, ai: mi,
+    "via_symlink": lambda t, mi, ai: _link(t / "lnk", t / "out" / "sealed") / "acc",
+    "dangling_symlink": lambda t, mi, ai: _link(t / "dang", ai / "acc"), "in_record": lambda t, mi, ai: t / "rec" / "acc",
+}
+
+
+@pytest.mark.parametrize("case", sorted(ACCEPT_TARGETS))
+def test_accept_refuses_a_dest_inside_a_seal_or_its_inputs_before_writing(rrepo, capsys, case) -> None:
+    t = rrepo["tmp"] / "d"
+    mi, ai = handmade_seals(t)
+    (t / "out" / "sealed").mkdir(parents=True)
+    (t / "out" / "sealed" / RR.RECHECK_NAME).write_bytes(b"handmade recheck")
+    (t / "rec").mkdir()
+    (t / "rec" / "external.json").write_text("{}")
+    (t / "e").write_text("")
+    dest = ACCEPT_TARGETS[case](t, mi, ai)
+    before, refs = snapshot(t), claim_refs(rrepo)
+    code = RR.main(["accept", "--repo", str(rrepo["work"]), "--record", str(t / "rec"), "--out", str(t / "out"),
+                    "--main-input", str(mi), "--analysis-input", str(ai), "--monitor-exit", "0",
+                    "--monitor-stdout", str(t / "e"), "--monitor-stderr", str(t / "e"), "--dest", str(dest)])
+    assert code == RR.EXIT_REFUSED and capsys.readouterr().err.startswith("受理しない：")
+    assert snapshot(t) == before and claim_refs(rrepo) == refs
+
+
+def test_publication_refuses_an_out_inside_the_recheck_seal_before_writing(staged) -> None:
+    approve(staged)
+    assert run_rr(staged).status == "completed"
+    raccept(staged)
+    t, sealed = staged["tmp"], staged["tmp"] / "recheck" / "sealed"
+    targets = {"in_seal": sealed / "new.json", "is_seal": sealed, "existing_file": sealed / RR.RECHECK_NAME,
+               "via_symlink": _link(t / "lnk", sealed) / "new.json", "dangling_symlink": _link(t / "dang", sealed / "x.json")}
+    git = G.Git(staged["work"])
+    for case, dest in targets.items():
+        before, refs, head = snapshot(sealed, staged["local"]), claim_refs(staged), git.out("rev-parse", "HEAD")
+        with pytest.raises(RR.AttemptRefused):
+            RR.publish_recheck(sealed, dest, DIGEST, rctx(staged))
+        assert snapshot(sealed, staged["local"]) == before, case
+        assert claim_refs(staged) == refs and git.out("rev-parse", "HEAD") == head, case
+    assert RR.publish_recheck(sealed, t / "outside" / "recheck.json", DIGEST, rctx(staged))["status"] == "published"
+
+
+def test_ordinary_external_write_targets_are_not_refused(tmp_path) -> None:
+    mi, ai = handmade_seals(tmp_path)
+    assert RR.write_target_problems(tmp_path / "rec", [mi, ai, tmp_path / "out"], "--record") == []
+    assert RR.write_target_problems(tmp_path / "out", [mi, ai], "--out", must_not_exist=False) == []
+    assert RR.write_target_problems(tmp_path / "pub" / "r.json", [tmp_path / "recheck" / "sealed"], "--out") == []
+    assert RR.write_target_problems(tmp_path / "main" / "sealed-other", [mi], "--record") == []      # 名前が似ているだけ
+
+
 def test_the_runner_uses_the_fixed_limits_and_files() -> None:
     lim = RR.limits_for(FIXED)
     assert (lim.wall_seconds, lim.rss_per_process, lim.rss_total, lim.disk_bytes) == (3600.0, 2 * 1024 ** 3,
