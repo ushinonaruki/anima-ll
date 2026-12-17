@@ -1,0 +1,55 @@
+{
+ "prereg_sha256": "9f18939ab9509fb68a80be4bd928caf30ceb26a5229bd7378fe9517e28a6f642",
+ "step": "capacity",
+ "outcome_class": "unconfirmed",
+ "accepted": false,
+ "tool_exit_code": -9,
+ "tool_status": null,
+ "failure_category": null,
+ "checks": null,
+ "limits_within": null,
+ "supervision": {
+  "monitor_exit_clean": false,
+  "monitor_stdout_empty": true,
+  "monitor_stderr_empty": true,
+  "external_record_present": true,
+  "remnants_external_readable": true,
+  "remnants_external_zero": true,
+  "monitor_verdict_clean": false
+ },
+ "external": {
+  "started": true,
+  "refused": null,
+  "exit_code": -9,
+  "stopped_by_monitor": "proc_unreadable",
+  "stopped_processes": 3,
+  "remaining_after_stop": 0,
+  "leftover_after_exit": 0,
+  "remaining_after_leftover_stop": 0,
+  "max_session_processes": 5,
+  "mem_total_bytes": 8413278208,
+  "mem_available_bytes_at_start": 8033705984,
+  "disk_free_bytes_at_start": 2027593728,
+  "cpu_count": 2,
+  "limits": {
+   "deadline_seconds": 900.0,
+   "disk_bytes": 1000000000,
+   "per_process_bytes": 2147483648,
+   "total_bytes": 4294967296
+  },
+  "cgroup_effective_limit": 6442450944,
+  "monitor_verdict": {
+   "clean": false,
+   "problems": [
+    "stopped_by_monitor"
+   ]
+  }
+ },
+ "external_json_sha256": "544810d2c94a305b5a1b8f1dc5f5c5e7ce59aca682d71d3a252a62dc8d932bd2",
+ "local_records": [],
+ "local_record_sha256": {},
+ "canonical_state": "absent",
+ "canonical_claim_tip": null,
+ "canonical_tip_tree": null,
+ "sealed_sha256_recomputed_matches": null
+}
