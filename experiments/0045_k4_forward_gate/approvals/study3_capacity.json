@@ -2,7 +2,7 @@
   "step": "capacity",
   "prereg_id": "experiments/0045_k4_forward_gate/study3_preregistration.json v0.2",
   "prereg_sha256": "9f18939ab9509fb68a80be4bd928caf30ceb26a5229bd7378fe9517e28a6f642",
-  "go": null,
+  "go": "https://github.com/ushinonaruki/anima-ll/pull/230#pullrequestreview-6387765454",
   "measurement_commit": "2b07f6001edf6dbaca9b7c0316921d905e78a2df",
   "checked_files": {
     "declaration": "898394b45ef09458510172b50888a0c570653dfae7325e8e0fa6135c84fc6fbe",
