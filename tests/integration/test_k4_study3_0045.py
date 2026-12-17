@@ -20,6 +20,7 @@
 """
 
 import copy
+import errno
 import hashlib
 import importlib.util
 import json
@@ -1320,6 +1321,136 @@ def test_missing_memory_fields_of_a_live_process_are_unreadable(monkeypatch) -> 
     finally:
         os.killpg(leader.pid, signal.SIGKILL)
         leader.wait()
+
+
+def _fake_status_once(monkeypatch, pid: int, first, after=None):
+    """pid の最初の _read_status だけを first に替える（after があれば、その直後に呼ぶ）。ほかは本物。"""
+    real = MON._read_status
+    calls = {"n": 0}
+
+    def fake(entry):
+        if int(entry) != pid:
+            return real(entry)
+        calls["n"] += 1
+        if calls["n"] == 1:
+            if after is not None:
+                after()
+            if isinstance(first, BaseException):
+                raise first
+            return first
+        return real(entry)
+    monkeypatch.setattr(MON, "_read_status", fake)
+    return calls
+
+
+def test_a_process_that_exits_after_losing_its_memory_fields_is_gone_not_unreadable(monkeypatch) -> None:
+    """故障の再現：VmRSS・VmHWM が消えた直後に終わるプロセス（mm を放した後、ゾンビになる前）。旧い monitor は、その時の
+    stat がゾンビでないので読めないと数えて止めた。今は pidfd で押さえて読み直し、消えたと確かめて数えない。"""
+    leader = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    time.sleep(0.2)
+    born = MON.start_time(leader.pid)
+
+    def exit_now():
+        os.killpg(leader.pid, signal.SIGKILL)
+        leader.wait()
+    _fake_status_once(monkeypatch, leader.pid, (None, None, "sleep"), after=exit_now)
+    real_gone = MON._gone
+    seen = {"n": 0}
+
+    def gone_once_false(entry):                                     # 一度目は、まだ終わりかけでない（状態 R）とする
+        seen["n"] += 1
+        return False if seen["n"] == 1 else real_gone(entry)
+    monkeypatch.setattr(MON, "_gone", gone_once_false)
+    settled = {}
+    assert MON.session_processes(leader.pid, born, settled) == ([], 0)
+    assert settled == {"gone": 1}
+
+
+def test_missing_memory_fields_that_come_back_are_read_again(monkeypatch) -> None:
+    leader = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    try:
+        time.sleep(0.2)
+        born = MON.start_time(leader.pid)
+        calls = _fake_status_once(monkeypatch, leader.pid, (None, None, "sleep"))
+        settled = {}
+        procs, unreadable = MON.session_processes(leader.pid, born, settled)
+        assert unreadable == 0 and [p["pid"] for p in procs] == [leader.pid] and procs[0]["rss"] > 0
+        assert settled == {"values": 1} and calls["n"] == 2                 # 読み直した値を使う（0 と扱わない）
+    finally:
+        os.killpg(leader.pid, signal.SIGKILL)
+        leader.wait()
+
+
+def test_memory_fields_missing_for_good_stop_within_a_bounded_time(monkeypatch) -> None:
+    leader = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    try:
+        time.sleep(0.2)
+        born = MON.start_time(leader.pid)
+        calls = {"n": 0}
+
+        def missing(entry):
+            calls["n"] += 1
+            return None, None, "sleep"
+        monkeypatch.setattr(MON, "_read_status", missing)
+        t0 = time.monotonic()
+        settled = {}
+        assert MON.session_processes(leader.pid, born, settled) == ([], 1)   # 状態や名前では無視しない
+        assert time.monotonic() - t0 < 5 and 2 <= calls["n"] <= MON.EXIT_RECHECK_TRIES + 1 and settled == {}
+    finally:
+        os.killpg(leader.pid, signal.SIGKILL)
+        leader.wait()
+
+
+def test_permission_and_identity_problems_while_reading_again_are_unreadable(monkeypatch) -> None:
+    leader = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    try:
+        time.sleep(0.2)
+        born = MON.start_time(leader.pid)
+        real = MON._read_status
+        calls = {"n": 0}
+
+        def missing_then_denied(entry):
+            if int(entry) != leader.pid:
+                return real(entry)
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return None, None, "sleep"
+            raise PermissionError(errno.EACCES, "denied")
+        monkeypatch.setattr(MON, "_read_status", missing_then_denied)
+        assert MON.session_processes(leader.pid, born) == ([], 1) and calls["n"] == 2   # 権限の誤りは読み直さない
+        monkeypatch.setattr(MON, "_read_status", real)
+        _fake_status_once(monkeypatch, leader.pid, (None, None, "sleep"))
+        real_stat = MON._stat_fields
+        stats = {"n": 0}
+
+        def reborn(entry):
+            fields = real_stat(entry)
+            if int(entry) == leader.pid:
+                stats["n"] += 1
+                if stats["n"] >= 3:                                   # 読み直しの時に生まれた時刻が違う：別のプロセス
+                    fields = fields[:19] + [str(int(fields[19]) + 1)] + fields[20:]
+            return fields
+        monkeypatch.setattr(MON, "_stat_fields", reborn)
+        assert MON.session_processes(leader.pid, born) == ([], 1)
+    finally:
+        os.killpg(leader.pid, signal.SIGKILL)
+        leader.wait()
+
+
+def test_the_monitor_stops_when_its_own_rss_cannot_be_read(tmp_path, monkeypatch) -> None:
+    limits = MON.limits_of(FIXED, "analysis") | {"deadline_seconds": 30}
+    record = tmp_path / "rec"
+    record.mkdir()
+
+    def broken():
+        raise OSError("VmRSS を読めない")
+    monkeypatch.setattr(MON, "self_rss", broken)
+    result = {"oom_kills_before": MON.oom_kills(MON.effective_cgroup())}
+    rc = MON._supervise(result, [sys.executable, "-c", "import time; time.sleep(30)"], tmp_path, tmp_path / "out",
+                        record, [tmp_path / "out", record], limits, "analysis")
+    ext = json.loads((record / "external.json").read_text())
+    assert rc == MON.EXIT_NOT_CLEAN and ext["stopped_by_monitor"] == "monitor_self_unreadable"
+    assert ext["child_stopped"] is True and ext["proc_missing_settled"] == {"gone": 0, "values": 0}
 
 
 def test_the_monitor_stops_only_this_session_and_counts_what_remains() -> None:
