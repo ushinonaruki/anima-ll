@@ -22,7 +22,7 @@ external.json に書く。上限（固定の設計の resource_limits：段ご�
   番号と生まれた時刻を読み直し、その pidfd が生きていることを確かめてから、その pidfd にだけ SIGKILL を送る
 - 終わりに monitor_verdict（clean と問題の区分の列）を書く。終わりの値が null、子の cgroup が monitor と違う、OOM の停止の数が
   増えた・分からない、プロセスが残った、上限を越えた、monitor が止めた、のどれかなら clean でなく、終了の値は 0 でない（3）
-読むのは /proc の stat・status・comm・cgroup、/proc/meminfo、/proc/self/mountinfo、cgroup のメモリの上限・使用・OOM の数、
+読むのは /proc の stat・status（名前は status の Name 欄）・cgroup、/proc/meminfo、/proc/self/mountinfo、cgroup のメモリの上限・使用・OOM の数、
 ディスクの空き、決めた場所のファイルの大きさ（lstat）と「individual_」で始まる名前の数、承認の記録とこのファイルの SHA-256
 （バイトの SHA-256 だけ）、study3.py の stdout と stderr（決めた区分に機械的に分けるだけで、中身を記録・表示しない）。
 seed を選ばず、道具の引数と出力に手を加えない。
@@ -303,14 +303,20 @@ def start_time(pid: int) -> int | None:
 
 
 def _read_status(pid: str) -> tuple[int | None, int | None, str]:
-    """/proc/<pid>/status の VmRSS・VmHWM（バイト。ない欄は None）と comm。"""
-    rss = hwm = None
+    """/proc/<pid>/status の一回の読みから、VmRSS・VmHWM（バイト。ない欄は None）とプロセスの名前（Name 欄）。
+    名前を別のファイル（comm）から読まないので、値を得た後に名前の読みが失敗して、得た値（上限の超過を含む）を失う
+    ことがない。Name 欄がない・値の形が違うときは ValueError（読めない）。"""
+    rss = hwm = name = None
     for line in Path(f"/proc/{pid}/status").read_text().splitlines():
         if line.startswith("VmRSS:"):
             rss = int(line.split()[1]) * 1024
         elif line.startswith("VmHWM:"):
             hwm = int(line.split()[1]) * 1024
-    return rss, hwm, Path(f"/proc/{pid}/comm").read_text().strip()
+        elif line.startswith("Name:"):
+            name = line.split(":", 1)[1].strip()
+    if not name:
+        raise ValueError("status に Name 欄がない")
+    return rss, hwm, name
 
 
 def _recheck_once(pid: str, fd: int, sid: int, born: int) -> tuple:
@@ -324,6 +330,8 @@ def _recheck_once(pid: str, fd: int, sid: int, born: int) -> tuple:
         return ("gone",)
     except OSError as exc:
         return ("gone",) if exc.errno in (errno.ENOENT, errno.ESRCH) else ("unreadable",)
+    except (ValueError, IndexError):
+        return ("unreadable",)                                   # stat の形の誤り（閉じ括弧がないなど）
     try:
         state, this_sid, this_born = fields[0], int(fields[3]), int(fields[19])
     except (ValueError, IndexError):
@@ -369,8 +377,9 @@ def _recheck_once(pid: str, fd: int, sid: int, born: int) -> tuple:
 
 def _settle_missing(pid: str, sid: int, born: int, deadline: float) -> tuple:
     """VmRSS・VmHWM の両方が欠けたプロセスだけを、pidfd で押さえ、回数（EXIT_RECHECK_TRIES）と、一覧に共通の期限
-    （deadline）を限って読み直す。期限は、読み直しを始める前と、消えた・値を採る直前の両方で照らし、残りの時間を越えて
-    待たない。期限を過ぎたもの・回数の中で解けないもの・_recheck_once が読めないとしたものは ("unreadable",)。"""
+    （deadline）を限って読み直す。期限は、pidfd を取る前、各回の読み直しの前、消えた・値を採る直前に照らし、残りの時間を
+    越えて待たず、最後の回の後は待たない。期限を過ぎたもの・回数の中で解けないもの・_recheck_once が読めないとした
+    ものは ("unreadable",)。"""
     if time.monotonic() >= deadline:
         return ("unreadable",)
     if not (hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal")):
@@ -382,7 +391,9 @@ def _settle_missing(pid: str, sid: int, born: int, deadline: float) -> tuple:
     except OSError:
         return ("unreadable",)
     try:
-        for _ in range(EXIT_RECHECK_TRIES):
+        for attempt in range(EXIT_RECHECK_TRIES):
+            if time.monotonic() >= deadline:
+                return ("unreadable",)                           # pidfd を取る間・待つ間に期限が来た：読み直さない
             outcome = _recheck_once(pid, fd, sid, born)
             if outcome[0] == "unreadable":
                 return outcome
@@ -390,7 +401,8 @@ def _settle_missing(pid: str, sid: int, born: int, deadline: float) -> tuple:
                 return ("unreadable",)                           # 期限の後の成功は採らない
             if outcome[0] in ("values", "gone"):
                 return outcome
-            time.sleep(min(EXIT_RECHECK_WAIT_SECONDS, max(0.0, deadline - time.monotonic())))
+            if attempt + 1 < EXIT_RECHECK_TRIES:                 # 最後の回の後は待たない
+                time.sleep(min(EXIT_RECHECK_WAIT_SECONDS, max(0.0, deadline - time.monotonic())))
         return ("unreadable",)
     finally:
         os.close(fd)
