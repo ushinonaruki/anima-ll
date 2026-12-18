@@ -1316,134 +1316,260 @@ def test_missing_memory_fields_of_a_live_process_are_unreadable(monkeypatch) -> 
         monkeypatch.setattr(MON, "_read_status", lambda pid: (None, 100, "sleep"))
         procs, unreadable = MON.session_processes(leader.pid, born)
         assert procs == [] and unreadable == 1                        # 生きているのに VmRSS がない：0 と扱わない
-        monkeypatch.setattr(MON, "_gone", lambda pid: True)
-        assert MON.session_processes(leader.pid, born) == ([], 0)     # 消えた・ゾンビは数えない
+        real_stat = MON._stat_fields
+        monkeypatch.setattr(MON, "_stat_fields", lambda pid: ["Z"] + real_stat(pid)[1:] if int(pid) == leader.pid
+                            else real_stat(pid))
+        assert MON.session_processes(leader.pid, born) == ([], 0)     # ゾンビ・終わりかけは数えない
     finally:
         os.killpg(leader.pid, signal.SIGKILL)
         leader.wait()
 
 
-def _fake_status_once(monkeypatch, pid: int, first, after=None):
-    """pid の最初の _read_status だけを first に替える（after があれば、その直後に呼ぶ）。ほかは本物。"""
-    real = MON._read_status
-    calls = {"n": 0}
+class _Clock:
+    """模擬の時計（monotonic と sleep だけ）。sleep は時計を進め、その長さを覚える。"""
 
-    def fake(entry):
-        if int(entry) != pid:
-            return real(entry)
-        calls["n"] += 1
-        if calls["n"] == 1:
-            if after is not None:
-                after()
-            if isinstance(first, BaseException):
-                raise first
-            return first
-        return real(entry)
-    monkeypatch.setattr(MON, "_read_status", fake)
-    return calls
+    def __init__(self) -> None:
+        self.t, self.slept = 1000.0, []
+
+    def monotonic(self) -> float:
+        return self.t
+
+    def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.t += seconds
+
+
+def _leader(command=("sleep", "30")):
+    leader = subprocess.Popen(list(command), start_new_session=True)
+    time.sleep(0.2)
+    return leader, MON.start_time(leader.pid)
+
+
+def _stop(leader) -> None:
+    try:
+        os.killpg(leader.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    leader.wait()
+
+
+def _patch_proc(monkeypatch, mon, pids, *, stat=None, status=None):
+    """pids の _stat_fields・_read_status だけを、呼ばれた回（1 から）と本物の関数を受け取る関数に替える。ほかは本物。"""
+    real_stat, real_status = mon._stat_fields, mon._read_status
+    n = {"stat": {}, "status": {}}
+
+    def fake_stat(entry):
+        if stat is None or int(entry) not in pids:
+            return real_stat(entry)
+        k = n["stat"][int(entry)] = n["stat"].get(int(entry), 0) + 1
+        return stat(int(entry), k, real_stat)
+
+    def fake_status(entry):
+        if status is None or int(entry) not in pids:
+            return real_status(entry)
+        k = n["status"][int(entry)] = n["status"].get(int(entry), 0) + 1
+        return status(int(entry), k, real_status)
+    monkeypatch.setattr(mon, "_stat_fields", fake_stat)
+    monkeypatch.setattr(mon, "_read_status", fake_status)
+    return n
+
+
+def _missing_first(pid, k, real):
+    return (None, None, "sleep") if k == 1 else real(str(pid))
+
+
+def session_with_read_error(monkeypatch, mon, where: str):
+    """手で作ったセッション（sleep を一つ）の残りの確かめ。where：
+    "first"＝最初の stat が権限の誤り、"recheck"＝両方欠けた後の読み直しの stat が権限の誤り（その時に消える）、
+    "none"＝誤りなく、読み直しの時に消える。戻り：(leader, remnants の呼び出し)。③ と独立の検算の受理の回帰に使う。"""
+    leader, born = _leader()
+
+    def stat(pid, k, real):
+        if where == "first" and k == 1:
+            raise PermissionError(errno.EACCES, "denied")
+        if where in ("recheck", "none") and k == 2:
+            _stop(leader)                                            # 読み直しの時に、終わって消える
+            if where == "recheck":
+                raise PermissionError(errno.EACCES, "denied")
+        return real(str(pid))
+    _patch_proc(monkeypatch, mon, {leader.pid}, stat=stat, status=_missing_first)
+
+    def remnants(sid, b):                                            # 受理の既定の残りの確かめと同じ形（数・読めない数）
+        procs, unreadable = mon.session_processes(leader.pid, born)
+        return len(procs), unreadable
+    return leader, remnants
 
 
 def test_a_process_that_exits_after_losing_its_memory_fields_is_gone_not_unreadable(monkeypatch) -> None:
-    """故障の再現：VmRSS・VmHWM が消えた直後に終わるプロセス（mm を放した後、ゾンビになる前）。旧い monitor は、その時の
-    stat がゾンビでないので読めないと数えて止めた。今は pidfd で押さえて読み直し、消えたと確かめて数えない。"""
-    leader = subprocess.Popen(["sleep", "30"], start_new_session=True)
-    time.sleep(0.2)
-    born = MON.start_time(leader.pid)
+    """故障の再現：VmRSS・VmHWM の両方が消え、読み直しの時に終わって消えるプロセス（mm を放した後、ゾンビになる前）。
+    旧い monitor は読めないと数えて止めた（tests/integration/probe_monitor_exit_0045.py）。今は消えたと確かめて数えない。"""
+    leader, born = _leader()
 
-    def exit_now():
-        os.killpg(leader.pid, signal.SIGKILL)
-        leader.wait()
-    _fake_status_once(monkeypatch, leader.pid, (None, None, "sleep"), after=exit_now)
-    real_gone = MON._gone
-    seen = {"n": 0}
-
-    def gone_once_false(entry):                                     # 一度目は、まだ終わりかけでない（状態 R）とする
-        seen["n"] += 1
-        return False if seen["n"] == 1 else real_gone(entry)
-    monkeypatch.setattr(MON, "_gone", gone_once_false)
+    def stat(pid, k, real):
+        if k == 2:
+            _stop(leader)
+        return real(str(pid))
+    _patch_proc(monkeypatch, MON, {leader.pid}, stat=stat, status=_missing_first)
     settled = {}
-    assert MON.session_processes(leader.pid, born, settled) == ([], 0)
-    assert settled == {"gone": 1}
+    assert MON.session_processes(leader.pid, born, settled) == ([], 0) and settled == {"gone": 1}
 
 
 def test_missing_memory_fields_that_come_back_are_read_again(monkeypatch) -> None:
-    leader = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    leader, born = _leader()
     try:
-        time.sleep(0.2)
-        born = MON.start_time(leader.pid)
-        calls = _fake_status_once(monkeypatch, leader.pid, (None, None, "sleep"))
+        n = _patch_proc(monkeypatch, MON, {leader.pid}, status=_missing_first)
         settled = {}
         procs, unreadable = MON.session_processes(leader.pid, born, settled)
         assert unreadable == 0 and [p["pid"] for p in procs] == [leader.pid] and procs[0]["rss"] > 0
-        assert settled == {"values": 1} and calls["n"] == 2                 # 読み直した値を使う（0 と扱わない）
+        assert settled == {"values": 1} and n["status"][leader.pid] == 2       # 両方の値が戻った：その値を使う
     finally:
-        os.killpg(leader.pid, signal.SIGKILL)
-        leader.wait()
+        _stop(leader)
 
 
 def test_memory_fields_missing_for_good_stop_within_a_bounded_time(monkeypatch) -> None:
-    leader = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    leader, born = _leader()
     try:
-        time.sleep(0.2)
-        born = MON.start_time(leader.pid)
-        calls = {"n": 0}
-
-        def missing(entry):
-            calls["n"] += 1
-            return None, None, "sleep"
-        monkeypatch.setattr(MON, "_read_status", missing)
+        n = _patch_proc(monkeypatch, MON, {leader.pid}, status=lambda pid, k, real: (None, None, "sleep"))
         t0 = time.monotonic()
         settled = {}
         assert MON.session_processes(leader.pid, born, settled) == ([], 1)   # 状態や名前では無視しない
-        assert time.monotonic() - t0 < 5 and 2 <= calls["n"] <= MON.EXIT_RECHECK_TRIES + 1 and settled == {}
+        assert time.monotonic() - t0 < 5 and settled == {}
+        assert 2 <= n["status"][leader.pid] <= MON.EXIT_RECHECK_TRIES + 1
     finally:
-        os.killpg(leader.pid, signal.SIGKILL)
-        leader.wait()
+        _stop(leader)
 
 
-def test_permission_and_identity_problems_while_reading_again_are_unreadable(monkeypatch) -> None:
-    leader = subprocess.Popen(["sleep", "30"], start_new_session=True)
+@pytest.mark.parametrize("problem", ["denied_then_values", "denied_then_gone", "zombie_of_another_birth",
+                                     "short_stat", "bad_status", "status_denied"])
+def test_read_problems_while_reading_again_are_unreadable_at_once(monkeypatch, problem) -> None:
+    """権限・読み取り・形・同一性の誤りは、読み直しの後の成功や消滅で消さず、その時点で読めないとする（審査 A）。"""
+    leader, born = _leader()
     try:
-        time.sleep(0.2)
-        born = MON.start_time(leader.pid)
-        real = MON._read_status
-        calls = {"n": 0}
-
-        def missing_then_denied(entry):
-            if int(entry) != leader.pid:
-                return real(entry)
-            calls["n"] += 1
-            if calls["n"] == 1:
-                return None, None, "sleep"
-            raise PermissionError(errno.EACCES, "denied")
-        monkeypatch.setattr(MON, "_read_status", missing_then_denied)
-        assert MON.session_processes(leader.pid, born) == ([], 1) and calls["n"] == 2   # 権限の誤りは読み直さない
-        monkeypatch.setattr(MON, "_read_status", real)
-        _fake_status_once(monkeypatch, leader.pid, (None, None, "sleep"))
-        real_stat = MON._stat_fields
-        stats = {"n": 0}
-
-        def reborn(entry):
-            fields = real_stat(entry)
-            if int(entry) == leader.pid:
-                stats["n"] += 1
-                if stats["n"] >= 3:                                   # 読み直しの時に生まれた時刻が違う：別のプロセス
-                    fields = fields[:19] + [str(int(fields[19]) + 1)] + fields[20:]
+        def stat(pid, k, real):
+            fields = real(str(pid))
+            if k == 2 and problem == "denied_then_gone":
+                _stop(leader)
+                raise PermissionError(errno.EACCES, "denied")
+            if k == 2 and problem == "denied_then_values":
+                raise PermissionError(errno.EACCES, "denied")
+            if k == 2 and problem == "zombie_of_another_birth":
+                return ["Z"] + fields[1:19] + [str(int(fields[19]) + 1)] + fields[20:]
+            if k == 2 and problem == "short_stat":
+                return fields[:5]
             return fields
-        monkeypatch.setattr(MON, "_stat_fields", reborn)
-        assert MON.session_processes(leader.pid, born) == ([], 1)
+
+        def status(pid, k, real):
+            if k == 1:
+                return None, None, "sleep"
+            if problem == "bad_status":
+                raise ValueError("VmRSS の形が違う")
+            if problem == "status_denied":
+                raise PermissionError(errno.EACCES, "denied")
+            return real(str(pid))
+        n = _patch_proc(monkeypatch, MON, {leader.pid}, stat=stat, status=status)
+        settled = {}
+        assert MON.session_processes(leader.pid, born, settled) == ([], 1) and settled == {}
+        assert n["stat"][leader.pid] == 2                                     # 誤りの後に読み直さない
     finally:
-        os.killpg(leader.pid, signal.SIGKILL)
-        leader.wait()
+        _stop(leader)
 
 
-def test_the_monitor_stops_when_its_own_rss_cannot_be_read(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize("first,again", [((None, 2 * 1024 ** 3 + 1024), None), ((2 * 1024 ** 3 + 1024, None), None),
+                                         ((None, None), (None, 2 * 1024 ** 3 + 1024)),
+                                         ((None, None), (2 * 1024 ** 3 + 1024, None))])
+def test_one_sided_missing_fields_are_unreadable_and_keep_the_known_excess(monkeypatch, first, again) -> None:
+    """片方だけ読めた値（上限の超過を含む）を、消滅や小さい値への復帰で捨てない（審査 C）。初回・読み直しとも止める。"""
+    leader, born = _leader()
+    try:
+        def status(pid, k, real):
+            if k == 1:
+                return (*first, "sleep")
+            return (*again, "sleep") if again is not None else (100, 200, "sleep")
+        n = _patch_proc(monkeypatch, MON, {leader.pid}, status=status)
+        assert MON.session_processes(leader.pid, born) == ([], 1)
+        assert n["status"][leader.pid] == (1 if again is None else 2)          # 初回の片側の欠測は読み直さない
+    finally:
+        _stop(leader)
+
+
+def test_values_back_after_both_were_missing_are_used_as_read(monkeypatch) -> None:
+    leader, born = _leader()
+    try:
+        _patch_proc(monkeypatch, MON, {leader.pid},
+                    status=lambda pid, k, real: (None, None, "sleep") if k == 1 else (100, 200, "sleep"))
+        assert MON.session_processes(leader.pid, born) == ([{"pid": leader.pid, "comm": "sleep", "rss": 100, "hwm": 200,
+                                                             "born": born}], 0)
+    finally:
+        _stop(leader)
+
+
+@pytest.mark.parametrize("outcome", ["values", "gone"])
+@pytest.mark.parametrize("late_at", ["first_read", "recheck"])
+def test_the_shared_deadline_is_checked_before_reading_again_and_before_taking_a_success(monkeypatch, outcome,
+                                                                                         late_at) -> None:
+    """一覧に共通の期限（審査 B）：読み直しを始める前に過ぎていれば、値の復帰や消滅を採らない。読み直しの途中で過ぎた
+    成功も採らない。"""
+    leader, born = _leader()
+    clock = _Clock()
+    monkeypatch.setattr(MON, "time", clock)
+    try:
+        def stat(pid, k, real):
+            if k == 2 and late_at == "recheck":
+                clock.t += MON.EXIT_RECHECK_BUDGET_SECONDS + 0.001               # 読み直しの途中で期限を過ぎる
+                if outcome == "gone":
+                    _stop(leader)
+            return real(str(pid))
+
+        def status(pid, k, real):
+            if k == 1:
+                if late_at == "first_read":
+                    clock.t += MON.EXIT_RECHECK_BUDGET_SECONDS + 0.001           # 読み直しを始める前に期限を過ぎる
+                return None, None, "sleep"
+            return real(str(pid))
+        _patch_proc(monkeypatch, MON, {leader.pid}, stat=stat, status=status)
+        settled = {}
+        assert MON.session_processes(leader.pid, born, settled) == ([], 1) and settled == {}
+    finally:
+        _stop(leader)
+
+
+def test_several_processes_share_one_deadline_and_never_sleep_past_it(monkeypatch) -> None:
+    leader, born = _leader(("bash", "-c", "sleep 30 & sleep 30 & wait"))
+    try:
+        pids = {p["pid"] for p in MON.session_processes(leader.pid, born)[0]} - {leader.pid}
+        assert len(pids) == 2
+        clock = _Clock()
+        monkeypatch.setattr(MON, "time", clock)
+
+        def status(pid, k, real):
+            if k == 1:
+                return None, None, "sleep"
+            clock.t += 0.45                                                   # 一つ目の読み直しで予算の大半を使う
+            return 100, 200, "sleep"
+        _patch_proc(monkeypatch, MON, pids, status=status)
+        settled = {}
+        procs, unreadable = MON.session_processes(leader.pid, born, settled)
+        assert {p["pid"] for p in procs} & pids != set() and len({p["pid"] for p in procs} & pids) == 1
+        assert unreadable == 1 and settled == {"values": 1}                    # 二つ目は共通の期限の外：読めない
+        monkeypatch.setattr(MON, "EXIT_RECHECK_BUDGET_SECONDS", 0.0105)
+        _patch_proc(monkeypatch, MON, pids, status=lambda pid, k, real: (None, None, "sleep"))
+        clock.slept.clear()
+        start = clock.t
+        assert MON.session_processes(leader.pid, born)[1] == 2
+        assert sum(clock.slept) <= 0.0105 + 1e-9 and all(s >= 0 for s in clock.slept)   # 残りの時間を越えて待たない
+        assert clock.t - start <= 0.0105 + 1e-9
+    finally:
+        _stop(leader)
+
+
+@pytest.mark.parametrize("error", [OSError("VmRSS を読めない"), ValueError("形が違う"), IndexError("欄がない")])
+def test_the_monitor_stops_when_its_own_rss_cannot_be_read(tmp_path, monkeypatch, error) -> None:
     limits = MON.limits_of(FIXED, "analysis") | {"deadline_seconds": 30}
     record = tmp_path / "rec"
     record.mkdir()
 
     def broken():
-        raise OSError("VmRSS を読めない")
+        raise error
     monkeypatch.setattr(MON, "self_rss", broken)
     result = {"oom_kills_before": MON.oom_kills(MON.effective_cgroup())}
     rc = MON._supervise(result, [sys.executable, "-c", "import time; time.sleep(30)"], tmp_path, tmp_path / "out",
@@ -1451,6 +1577,34 @@ def test_the_monitor_stops_when_its_own_rss_cannot_be_read(tmp_path, monkeypatch
     ext = json.loads((record / "external.json").read_text())
     assert rc == MON.EXIT_NOT_CLEAN and ext["stopped_by_monitor"] == "monitor_self_unreadable"
     assert ext["child_stopped"] is True and ext["proc_missing_settled"] == {"gone": 0, "values": 0}
+
+
+@pytest.mark.parametrize("where,expected", [("none", "refused_before_claim"), ("first", "unconfirmed"),
+                                            ("recheck", "unconfirmed")])
+def test_the_acceptance_does_not_depend_on_where_a_read_error_happens(repo, monkeypatch, where, expected) -> None:
+    """③ の受理の回帰（審査 A）：札の前の拒否の記録で、残りの確かめの読みの誤りが最初の stat でも読み直しの stat でも、
+    分類は同じ（読めない → 札の前の拒否にしない）。誤りがなく消えたときだけ refused_before_claim。"""
+    repo["local"].mkdir()
+    (repo["tmp"] / "smoke").mkdir()
+    record = repo["tmp"] / "rec"
+    record.mkdir()
+    (record / "tool_stdout.txt").write_text("")
+    (record / "tool_stderr.txt").write_text("走らせない：x\n")
+    ext = {"started": True, "exit_code": 2, "stopped_by_monitor": None, "session": {"sid": 1, "born": 1},
+           "child_stopped": True, "tool_stdout_category": "empty", "tool_stderr_category": "tool_refusal_line",
+           "monitor_verdict": {}}
+    (record / "external.json").write_text(json.dumps(ext))
+    (repo["tmp"] / "e").write_text("")
+    leader, remnants = session_with_read_error(monkeypatch, MON, where)
+    try:
+        acc, _files = MON.acceptance(repo=repo["work"], step="smoke", record=record, out=repo["tmp"] / "smoke", inp=None,
+                                    monitor_exit=MON.EXIT_NOT_CLEAN, monitor_stdout=repo["tmp"] / "e",
+                                    monitor_stderr=repo["tmp"] / "e", tool=S3, git=S3.Git(repo["work"]),
+                                    remnants=remnants, attempts_dir=repo["local"])
+    finally:
+        _stop(leader)
+    assert acc["outcome_class"] == expected and acc["canonical_state"] == "absent"
+    assert acc["supervision"]["remnants_external_readable"] is (where == "none")
 
 
 def test_the_monitor_stops_only_this_session_and_counts_what_remains() -> None:
