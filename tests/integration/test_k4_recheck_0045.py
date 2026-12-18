@@ -1084,6 +1084,56 @@ def test_the_monitor_supervises_the_real_runner_and_its_refusal_is_refused_befor
     assert set(acc) == S3.EXTERNAL_KEYS and not (t / "acc" / "records_for_main").exists()
 
 
+@pytest.mark.parametrize("where,expected", [("none", "refused_before_claim"), ("first", "unconfirmed"),
+                                            ("recheck", "unconfirmed")])
+def test_the_recheck_acceptance_does_not_depend_on_where_a_read_error_happens(rrepo, monkeypatch, where,
+                                                                               expected) -> None:
+    """独立の検算の受理の回帰（③ の審査 A）：実物の口が札の前に拒んだ記録で、残りの確かめの読みの誤りが最初の stat でも
+    読み直しの stat でも分類は同じ（読めない → 札の前の拒否にしない）。誤りがなく消えたときだけ refused_before_claim。"""
+    t = rrepo["tmp"]
+    mi, ai, out, record = t / "mi", t / "ai", t / "out", t / "rec"
+    mi.mkdir()
+    ai.mkdir()
+    monkeypatch.setattr(RR.MON, "preflight", lambda *a: None)
+    code = RR.monitor(["--repo", str(rrepo["work"]), "--out", str(out), "--main-input", str(mi),
+                       "--analysis-input", str(ai), "--record", str(record)])
+    (t / "e").write_text("")
+    leader, remnants = H.session_with_read_error(monkeypatch, RR.MON, where)
+    try:
+        acc, _files = RR.acceptance(repo=rrepo["work"], record=record, out=out, main_in=mi, analysis_in=ai,
+                                   monitor_exit=code, monitor_stdout=t / "e", monitor_stderr=t / "e",
+                                   git=RR.S3.Git(rrepo["work"]), remnants=remnants, attempts_dir=rrepo["local"])
+    finally:
+        H._stop(leader)
+    assert acc["outcome_class"] == expected and acc["canonical_state"] == "absent"
+    assert acc["supervision"]["remnants_external_readable"] is (where == "none")
+
+
+@pytest.mark.parametrize("scenario,expected", [
+    ("both_missing_then_gone", "refused_before_claim"), ("initial_one_sided", "unconfirmed"),
+    ("initial_both_over", "unconfirmed"), ("recheck_values_then_exit", "unconfirmed")])
+def test_the_recheck_acceptance_keeps_values_read_before_the_process_ended(rrepo, monkeypatch, scenario,
+                                                                            expected) -> None:
+    """独立の検算の受理の回帰（③ の再審査 6406983700 の 1）：実物の口が札の前に拒んだ記録で、status の値を読んだ直後に
+    プロセスが終わって comm が消えても、札の前の拒否にしない。両欄が最初からなく消えたときだけ refused_before_claim。"""
+    t = rrepo["tmp"]
+    mi, ai, out, record = t / "mi", t / "ai", t / "out", t / "rec"
+    mi.mkdir()
+    ai.mkdir()
+    monkeypatch.setattr(RR.MON, "preflight", lambda *a: None)
+    code = RR.monitor(["--repo", str(rrepo["work"]), "--out", str(out), "--main-input", str(mi),
+                       "--analysis-input", str(ai), "--record", str(record)])
+    (t / "e").write_text("")
+    leader, remnants = H.session_with_proc_files(RR.MON, scenario)
+    try:
+        acc, _files = RR.acceptance(repo=rrepo["work"], record=record, out=out, main_in=mi, analysis_in=ai,
+                                    monitor_exit=code, monitor_stdout=t / "e", monitor_stderr=t / "e",
+                                    git=RR.S3.Git(rrepo["work"]), remnants=remnants, attempts_dir=rrepo["local"])
+    finally:
+        H._stop(leader)
+    assert acc["outcome_class"] == expected and acc["canonical_state"] == "absent"
+
+
 # ---- 修正 D：読む封印と書く場所を分ける（monitor の --record・--out、accept の --dest、--publish の --out） ---------------
 
 def snapshot(*roots: Path) -> dict:

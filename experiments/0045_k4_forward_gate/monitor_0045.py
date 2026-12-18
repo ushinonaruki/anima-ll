@@ -10,15 +10,19 @@ external.json に書く。上限（固定の設計の resource_limits：段ご�
   cgroup.controllers に memory がある cgroup2）を探し、自分の cgroup と祖先のすべての階の上限と使用を読む。取り付けの根が "/"
   でない（祖先が見えない）ときは hidden_ancestors として記録して起動しない。途中の階のファイルがないときは「分からない」として
   起動しない。ないのを許すのは、本当の v2 の根（取り付けの根が "/" の階層の根）の memory.max だけ
-- 容量の取得の失敗を 0 と扱わない：/proc の status で VmRSS・VmHWM がないときは、そのプロセスがもう消えた（stat がない・
-  ゾンビ）ときだけ数えず、ほかは読めない（proc_unreadable）として止める。ディスクの大きさは、--out・--record（この計測の記録）・
+- 容量の取得の失敗を 0 と扱わない：/proc の status で VmRSS・VmHWM の両方がないときだけ、そのプロセスを pidfd で押さえ、
+  stat の形・セッション番号・生まれた時刻を状態より先に確かめながら、回数と一覧に共通の期限を限って読み直す
+  （EXIT_RECHECK_*。期限は読み直しの前と成功を採る直前に照らす）。消えた（stat がない・同じプロセスのゾンビ・終わりかけ）と
+  確かめたときだけ数えず、両方の値が戻ればその値を使う。片方だけ読めた・期限や回数の中で解けない・同一性の不一致・権限や
+  読み取りや形の誤りは、その時点で読めない（proc_unreadable）として止める。状態（R など）やコマンドの名前では無視しない。
+  monitor 自身の RSS を読めない・形が違うときは monitor_self_unreadable として止める。ディスクの大きさは、--out・--record（この計測の記録）・
   解析の --input の和で見る（固定の範囲）。どれかの stat・一覧に失敗したら止める（disk_unreadable）。まだない --out は 0 バイト
 - 止めるのは、このセッション（起動した子のセッション番号）で、子より後に生まれたプロセスだけ。子の生まれた時刻が読めない
   （born が None）ときは止めない（identity_unknown を記録して受理しない）。止める直前に pidfd でプロセスを押さえ、セッション
   番号と生まれた時刻を読み直し、その pidfd が生きていることを確かめてから、その pidfd にだけ SIGKILL を送る
 - 終わりに monitor_verdict（clean と問題の区分の列）を書く。終わりの値が null、子の cgroup が monitor と違う、OOM の停止の数が
   増えた・分からない、プロセスが残った、上限を越えた、monitor が止めた、のどれかなら clean でなく、終了の値は 0 でない（3）
-読むのは /proc の stat・status・comm・cgroup、/proc/meminfo、/proc/self/mountinfo、cgroup のメモリの上限・使用・OOM の数、
+読むのは /proc の stat・status（名前は status の Name 欄）・cgroup、/proc/meminfo、/proc/self/mountinfo、cgroup のメモリの上限・使用・OOM の数、
 ディスクの空き、決めた場所のファイルの大きさ（lstat）と「individual_」で始まる名前の数、承認の記録とこのファイルの SHA-256
 （バイトの SHA-256 だけ）、study3.py の stdout と stderr（決めた区分に機械的に分けるだけで、中身を記録・表示しない）。
 seed を選ばず、道具の引数と出力に手を加えない。
@@ -60,6 +64,11 @@ STATUSES = ("completed", "invalid", "failed", "unconfirmed")
 V1_UNLIMITED = 1 << 62                     # v1 の上限はこれ以上なら上限なし（9223372036854771712 など）
 EXIT_CLEAN, EXIT_REFUSED, EXIT_NOT_CLEAN, EXIT_MONITOR_ERROR = 0, 2, 3, 4
 STOP_WAIT_SECONDS = 10.0                   # 止めた後に直接の子の終わりを待つ上限（越えたら未確定として記録し、待ち続けない）
+# VmRSS・VmHWM が欠けたプロセスの読み直しの限り：一つのプロセスに 200 回・1 ms ごと、一回の一覧に合わせて 0.5 秒まで。
+# 終わりかけのプロセス（mm を放した後、ゾンビになる前）の欠測を、消えたと確かめて解くため。解けなければ読めないとして止める
+EXIT_RECHECK_TRIES = 200
+EXIT_RECHECK_WAIT_SECONDS = 0.001
+EXIT_RECHECK_BUDGET_SECONDS = 0.5
 # 固定の 1 GB の範囲のうち、計り終えた後に書くものの予約（実測で照らす）：monitor の external.json と、受理の出力
 RECORD_RESERVE_BYTES = 1_000_000
 ACCEPT_RESERVE_BYTES = 1_000_000
@@ -293,33 +302,120 @@ def start_time(pid: int) -> int | None:
         return None
 
 
-def _gone(pid: str) -> bool:
-    """そのプロセスがもう消えた（stat がない）か、ゾンビ・終わりかけ（Z・X）か。"""
-    try:
-        return _stat_fields(pid)[0] in ("Z", "X", "x")
-    except FileNotFoundError:
-        return True
-    except OSError as exc:
-        return exc.errno in (errno.ENOENT, errno.ESRCH)
-    except (ValueError, IndexError):
-        return False
-
-
 def _read_status(pid: str) -> tuple[int | None, int | None, str]:
-    """/proc/<pid>/status の VmRSS・VmHWM（バイト。ない欄は None）と comm。"""
-    rss = hwm = None
+    """/proc/<pid>/status の一回の読みから、VmRSS・VmHWM（バイト。ない欄は None）とプロセスの名前（Name 欄）。
+    名前を別のファイル（comm）から読まないので、値を得た後に名前の読みが失敗して、得た値（上限の超過を含む）を失う
+    ことがない。Name 欄がない・値の形が違うときは ValueError（読めない）。"""
+    rss = hwm = name = None
     for line in Path(f"/proc/{pid}/status").read_text().splitlines():
         if line.startswith("VmRSS:"):
             rss = int(line.split()[1]) * 1024
         elif line.startswith("VmHWM:"):
             hwm = int(line.split()[1]) * 1024
-    return rss, hwm, Path(f"/proc/{pid}/comm").read_text().strip()
+        elif line.startswith("Name:"):
+            name = line.split(":", 1)[1].strip()
+    if not name:
+        raise ValueError("status に Name 欄がない")
+    return rss, hwm, name
 
 
-def session_processes(sid: int, born_after: int | None = None) -> tuple[list[dict], int]:
+def _recheck_once(pid: str, fd: int, sid: int, born: int) -> tuple:
+    """押さえたプロセスを一度読み直す。stat の形・sid・生まれた時刻を先に確かめ、その後で状態を見る。
+    ("values", rss, hwm, comm)：同じプロセスの両方の値。("missing",)：まだ両方欠けて生きている。("gone",)：消えた
+    （stat がない、同じプロセスがゾンビ・終わりかけ、status がなく pidfd も ESRCH）。("unreadable",)：権限・読み取り・
+    形の誤り、同一性の不一致、片方だけの欠測、値はあるが押さえたプロセスのものと確かめられない。"""
+    try:
+        fields = _stat_fields(pid)
+    except (FileNotFoundError, ProcessLookupError):
+        return ("gone",)
+    except OSError as exc:
+        return ("gone",) if exc.errno in (errno.ENOENT, errno.ESRCH) else ("unreadable",)
+    except (ValueError, IndexError):
+        return ("unreadable",)                                   # stat の形の誤り（閉じ括弧がないなど）
+    try:
+        state, this_sid, this_born = fields[0], int(fields[3]), int(fields[19])
+    except (ValueError, IndexError):
+        return ("unreadable",)
+    if this_sid != sid or this_born != born:
+        return ("unreadable",)                                   # 同じプロセスと確かめられない（状態を見る前に）
+    if state in ("Z", "X", "x"):
+        return ("gone",)
+    try:
+        rss, hwm, comm = _read_status(pid)
+    except (FileNotFoundError, ProcessLookupError):
+        try:
+            signal.pidfd_send_signal(fd, 0)
+        except ProcessLookupError:
+            return ("gone",)
+        except OSError:
+            return ("unreadable",)
+        return ("unreadable",)                                   # status がないのにプロセスは生きている
+    except OSError as exc:
+        if exc.errno not in (errno.ENOENT, errno.ESRCH):
+            return ("unreadable",)
+        try:
+            signal.pidfd_send_signal(fd, 0)
+        except ProcessLookupError:
+            return ("gone",)
+        except OSError:
+            return ("unreadable",)
+        return ("unreadable",)
+    except (ValueError, IndexError):
+        return ("unreadable",)
+    try:
+        signal.pidfd_send_signal(fd, 0)                          # 読んだものが、押さえたプロセスのものであること
+    except ProcessLookupError:
+        return ("gone",) if rss is None and hwm is None else ("unreadable",)
+    except OSError:
+        return ("unreadable",)
+    if rss is not None and hwm is not None:
+        return ("values", rss, hwm, comm)
+    if rss is None and hwm is None:
+        return ("missing",)
+    return ("unreadable",)                                       # 片方だけ読めた：既知の値を捨てずに止める
+
+
+def _settle_missing(pid: str, sid: int, born: int, deadline: float) -> tuple:
+    """VmRSS・VmHWM の両方が欠けたプロセスだけを、pidfd で押さえ、回数（EXIT_RECHECK_TRIES）と、一覧に共通の期限
+    （deadline）を限って読み直す。期限は、pidfd を取る前、各回の読み直しの前、消えた・値を採る直前に照らし、残りの時間を
+    越えて待たず、最後の回の後は待たない。期限を過ぎたもの・回数の中で解けないもの・_recheck_once が読めないとした
+    ものは ("unreadable",)。"""
+    if time.monotonic() >= deadline:
+        return ("unreadable",)
+    if not (hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal")):
+        return ("unreadable",)
+    try:
+        fd = os.pidfd_open(int(pid))
+    except ProcessLookupError:
+        return ("gone",) if time.monotonic() < deadline else ("unreadable",)
+    except OSError:
+        return ("unreadable",)
+    try:
+        for attempt in range(EXIT_RECHECK_TRIES):
+            if time.monotonic() >= deadline:
+                return ("unreadable",)                           # pidfd を取る間・待つ間に期限が来た：読み直さない
+            outcome = _recheck_once(pid, fd, sid, born)
+            if outcome[0] == "unreadable":
+                return outcome
+            if time.monotonic() >= deadline:
+                return ("unreadable",)                           # 期限の後の成功は採らない
+            if outcome[0] in ("values", "gone"):
+                return outcome
+            if attempt + 1 < EXIT_RECHECK_TRIES:                 # 最後の回の後は待たない
+                time.sleep(min(EXIT_RECHECK_WAIT_SECONDS, max(0.0, deadline - time.monotonic())))
+        return ("unreadable",)
+    finally:
+        os.close(fd)
+
+
+def session_processes(sid: int, born_after: int | None = None, settled: dict | None = None) -> tuple[list[dict], int]:
     """同じセッションで（born_after があれば、その時刻以後に生まれた）生きているプロセスと、読めなかった数。
-    すでに消えたプロセス（ENOENT・ESRCH・ゾンビ）は数えない。VmRSS・VmHWM がないのに消えていないものは読めないと数える。"""
+    すでに消えたプロセス（ENOENT・ESRCH・ゾンビ）は数えない。VmRSS・VmHWM の両方がないものだけを _settle_missing で、
+    同一性を確かめ、一覧に共通の期限の中で読み直し、消えたと確かめたものだけ数えない。片方だけ読めたもの・解けないもの・
+    権限や読み取りや形の誤り・同一性の不一致は、読めないと数える（0 と扱わない）。
+    settled があれば、読み直しで解けた数を {"gone": n, "values": m} に足す（技術の記録のため）。"""
     found, unreadable = [], 0
+    deadline = time.monotonic() + EXIT_RECHECK_BUDGET_SECONDS
     for entry in os.listdir("/proc"):
         if not entry.isdigit():
             continue
@@ -341,10 +437,19 @@ def session_processes(sid: int, born_after: int | None = None) -> tuple[list[dic
         except (ValueError, IndexError):
             unreadable += 1
             continue
-        if rss is None or hwm is None:
-            if not _gone(entry):
-                unreadable += 1                              # 生きているのに読めない：0 と扱わない
+        if (rss is None) != (hwm is None):
+            unreadable += 1                                  # 片方だけ読めた：既知の値（上限の超過を含む）を捨てずに止める
             continue
+        if rss is None:
+            state = _settle_missing(entry, sid, born, deadline)
+            if settled is not None and state[0] in ("gone", "values"):
+                settled[state[0]] = settled.get(state[0], 0) + 1
+            if state[0] == "gone":
+                continue
+            if state[0] != "values":
+                unreadable += 1                              # 生きているのに読めない・解けない：0 と扱わない
+                continue
+            rss, hwm, comm = state[1], state[2], state[3]
         found.append({"pid": int(entry), "comm": comm, "rss": rss, "hwm": hwm, "born": born})
     return found, unreadable
 
@@ -666,6 +771,8 @@ def _supervise(result: dict, command: list[str], repo: Path, out: Path, record: 
     started_at, t0 = now(), time.monotonic()
     peak_sum = peak_hwm = peak_count = samples = 0
     worker_first_rss, seen_names, stopped_reason = None, set(), None
+    settled = {"gone": 0, "values": 0}                       # 欠測を読み直しで解いた数（技術の記録）
+    own_unreadable = False
     stop = {"found_or_stopped": 0, "remaining": 0, "unreadable": 0, "identity_unknown": False}
     boundaries = {}
     optional = {out, out / "sealed"}                         # 起動の前にはないもの。一度あれば、その後はあるはず
@@ -683,14 +790,14 @@ def _supervise(result: dict, command: list[str], repo: Path, out: Path, record: 
                 pid, status, usage = os.wait4(proc.pid, os.WNOHANG)
                 if pid == proc.pid:
                     break
-                procs, unreadable = session_processes(sid, born)
+                procs, unreadable = session_processes(sid, born, settled)
                 samples += 1
                 if child_cgroup_same is None:
                     child_cgroup_same = _same_cgroup(sid)
                 try:
                     own = self_rss()
-                except OSError:
-                    own, unreadable = 0, unreadable + 1
+                except (OSError, ValueError, IndexError):
+                    own, own_unreadable = 0, True                    # 読めない・形が違う：0 と扱わず、下で止める
                 total = sum(p["rss"] for p in procs)
                 peak_sum, peak_count = max(peak_sum, total), max(peak_count, len(procs))
                 peak_hwm = max([peak_hwm] + [p["hwm"] for p in procs])
@@ -713,6 +820,8 @@ def _supervise(result: dict, command: list[str], repo: Path, out: Path, record: 
                     stopped_reason = "deadline"
                 elif unreadable:
                     stopped_reason = "proc_unreadable"
+                elif own_unreadable:
+                    stopped_reason = "monitor_self_unreadable"
                 elif peak_hwm > limits["per_process_bytes"] or own > limits["per_process_bytes"]:
                     stopped_reason = "per_process_rss"
                 elif total + own > limits["total_bytes"]:
@@ -767,6 +876,7 @@ def _supervise(result: dict, command: list[str], repo: Path, out: Path, record: 
         "cpu_system_seconds": None if usage is None else usage.ru_stime,
         "poll_seconds": POLL_SECONDS, "samples": samples,
         "max_session_rss_sum_bytes": peak_sum, "max_process_hwm_bytes": peak_hwm, "max_session_processes": peak_count,
+        "proc_missing_settled": dict(settled),
         "process_names": sorted(seen_names),
         "worker_first_rss_bytes": worker_first_rss,
         "boundary_pair_valid": pair_problem is None and step != "analysis", "boundary_pair_problem": pair_problem,

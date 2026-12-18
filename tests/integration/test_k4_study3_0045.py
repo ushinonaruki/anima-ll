@@ -20,6 +20,7 @@
 """
 
 import copy
+import errno
 import hashlib
 import importlib.util
 import json
@@ -1315,11 +1316,520 @@ def test_missing_memory_fields_of_a_live_process_are_unreadable(monkeypatch) -> 
         monkeypatch.setattr(MON, "_read_status", lambda pid: (None, 100, "sleep"))
         procs, unreadable = MON.session_processes(leader.pid, born)
         assert procs == [] and unreadable == 1                        # 生きているのに VmRSS がない：0 と扱わない
-        monkeypatch.setattr(MON, "_gone", lambda pid: True)
-        assert MON.session_processes(leader.pid, born) == ([], 0)     # 消えた・ゾンビは数えない
+        real_stat = MON._stat_fields
+        monkeypatch.setattr(MON, "_stat_fields", lambda pid: ["Z"] + real_stat(pid)[1:] if int(pid) == leader.pid
+                            else real_stat(pid))
+        assert MON.session_processes(leader.pid, born) == ([], 0)     # ゾンビ・終わりかけは数えない
     finally:
         os.killpg(leader.pid, signal.SIGKILL)
         leader.wait()
+
+
+class _Clock:
+    """模擬の時計（monotonic と sleep だけ）。sleep は時計を進め、その長さを覚える。"""
+
+    def __init__(self) -> None:
+        self.t, self.slept = 1000.0, []
+
+    def monotonic(self) -> float:
+        return self.t
+
+    def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.t += seconds
+
+
+def _leader(command=("sleep", "30")):
+    leader = subprocess.Popen(list(command), start_new_session=True)
+    time.sleep(0.2)
+    return leader, MON.start_time(leader.pid)
+
+
+def _stop(leader) -> None:
+    """自分の子のセッションを止めて回収する。回収が済んだ子には killpg を送らない（番号の再使用を避ける）。"""
+    if leader.returncode is not None:
+        return
+    try:
+        os.killpg(leader.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    leader.wait()
+
+
+def _patch_proc(monkeypatch, mon, pids, *, stat=None, status=None):
+    """pids の _stat_fields・_read_status だけを、呼ばれた回（1 から）と本物の関数を受け取る関数に替える。ほかは本物。"""
+    real_stat, real_status = mon._stat_fields, mon._read_status
+    n = {"stat": {}, "status": {}}
+
+    def fake_stat(entry):
+        if stat is None or int(entry) not in pids:
+            return real_stat(entry)
+        k = n["stat"][int(entry)] = n["stat"].get(int(entry), 0) + 1
+        return stat(int(entry), k, real_stat)
+
+    def fake_status(entry):
+        if status is None or int(entry) not in pids:
+            return real_status(entry)
+        k = n["status"][int(entry)] = n["status"].get(int(entry), 0) + 1
+        return status(int(entry), k, real_status)
+    monkeypatch.setattr(mon, "_stat_fields", fake_stat)
+    monkeypatch.setattr(mon, "_read_status", fake_status)
+    return n
+
+
+def _missing_first(pid, k, real):
+    return (None, None, "sleep") if k == 1 else real(str(pid))
+
+
+def session_with_read_error(monkeypatch, mon, where: str):
+    """手で作ったセッション（sleep を一つ）の残りの確かめ。where：
+    "first"＝最初の stat が権限の誤り、"recheck"＝両方欠けた後の読み直しの stat が権限の誤り（その時に消える）、
+    "none"＝誤りなく、読み直しの時に消える。戻り：(leader, remnants の呼び出し)。③ と独立の検算の受理の回帰に使う。"""
+    leader, born = _leader()
+
+    def stat(pid, k, real):
+        if where == "first" and k == 1:
+            raise PermissionError(errno.EACCES, "denied")
+        if where in ("recheck", "none") and k == 2:
+            _stop(leader)                                            # 読み直しの時に、終わって消える
+            if where == "recheck":
+                raise PermissionError(errno.EACCES, "denied")
+        return real(str(pid))
+    _patch_proc(monkeypatch, mon, {leader.pid}, stat=stat, status=_missing_first)
+
+    def remnants(sid, b):                                            # 受理の既定の残りの確かめと同じ形（数・読めない数）
+        procs, unreadable = mon.session_processes(leader.pid, born)
+        return len(procs), unreadable
+    return leader, remnants
+
+
+def test_a_process_that_exits_after_losing_its_memory_fields_is_gone_not_unreadable(monkeypatch) -> None:
+    """故障の再現：VmRSS・VmHWM の両方が消え、読み直しの時に終わって消えるプロセス（mm を放した後、ゾンビになる前）。
+    旧い monitor は読めないと数えて止めた（tests/integration/probe_monitor_exit_0045.py）。今は消えたと確かめて数えない。"""
+    leader, born = _leader()
+    try:
+        def stat(pid, k, real):
+            if k == 2:
+                _stop(leader)
+            return real(str(pid))
+        _patch_proc(monkeypatch, MON, {leader.pid}, stat=stat, status=_missing_first)
+        settled = {}
+        assert MON.session_processes(leader.pid, born, settled) == ([], 0) and settled == {"gone": 1}
+    finally:
+        _stop(leader)
+
+
+def test_missing_memory_fields_that_come_back_are_read_again(monkeypatch) -> None:
+    leader, born = _leader()
+    try:
+        n = _patch_proc(monkeypatch, MON, {leader.pid}, status=_missing_first)
+        settled = {}
+        procs, unreadable = MON.session_processes(leader.pid, born, settled)
+        assert unreadable == 0 and [p["pid"] for p in procs] == [leader.pid] and procs[0]["rss"] > 0
+        assert settled == {"values": 1} and n["status"][leader.pid] == 2       # 両方の値が戻った：その値を使う
+    finally:
+        _stop(leader)
+
+
+def test_memory_fields_missing_for_good_stop_within_a_bounded_time(monkeypatch) -> None:
+    leader, born = _leader()
+    try:
+        n = _patch_proc(monkeypatch, MON, {leader.pid}, status=lambda pid, k, real: (None, None, "sleep"))
+        t0 = time.monotonic()
+        settled = {}
+        assert MON.session_processes(leader.pid, born, settled) == ([], 1)   # 状態や名前では無視しない
+        assert time.monotonic() - t0 < 5 and settled == {}
+        assert 2 <= n["status"][leader.pid] <= MON.EXIT_RECHECK_TRIES + 1
+    finally:
+        _stop(leader)
+
+
+@pytest.mark.parametrize("problem", ["denied_then_values", "denied_then_gone", "zombie_of_another_birth",
+                                     "short_stat", "bad_status", "status_denied"])
+def test_read_problems_while_reading_again_are_unreadable_at_once(monkeypatch, problem) -> None:
+    """権限・読み取り・形・同一性の誤りは、読み直しの後の成功や消滅で消さず、その時点で読めないとする（審査 A）。"""
+    leader, born = _leader()
+    try:
+        def stat(pid, k, real):
+            fields = real(str(pid))
+            if k == 2 and problem == "denied_then_gone":
+                _stop(leader)
+                raise PermissionError(errno.EACCES, "denied")
+            if k == 2 and problem == "denied_then_values":
+                raise PermissionError(errno.EACCES, "denied")
+            if k == 2 and problem == "zombie_of_another_birth":
+                return ["Z"] + fields[1:19] + [str(int(fields[19]) + 1)] + fields[20:]
+            if k == 2 and problem == "short_stat":
+                return fields[:5]
+            return fields
+
+        def status(pid, k, real):
+            if k == 1:
+                return None, None, "sleep"
+            if problem == "bad_status":
+                raise ValueError("VmRSS の形が違う")
+            if problem == "status_denied":
+                raise PermissionError(errno.EACCES, "denied")
+            return real(str(pid))
+        n = _patch_proc(monkeypatch, MON, {leader.pid}, stat=stat, status=status)
+        settled = {}
+        assert MON.session_processes(leader.pid, born, settled) == ([], 1) and settled == {}
+        assert n["stat"][leader.pid] == 2                                     # 誤りの後に読み直さない
+    finally:
+        _stop(leader)
+
+
+@pytest.mark.parametrize("first,again", [((None, 2 * 1024 ** 3 + 1024), None), ((2 * 1024 ** 3 + 1024, None), None),
+                                         ((None, None), (None, 2 * 1024 ** 3 + 1024)),
+                                         ((None, None), (2 * 1024 ** 3 + 1024, None))])
+def test_one_sided_missing_fields_are_unreadable_and_keep_the_known_excess(monkeypatch, first, again) -> None:
+    """片方だけ読めた値（上限の超過を含む）を、消滅や小さい値への復帰で捨てない（審査 C）。初回・読み直しとも止める。"""
+    leader, born = _leader()
+    try:
+        def status(pid, k, real):
+            if k == 1:
+                return (*first, "sleep")
+            return (*again, "sleep") if again is not None else (100, 200, "sleep")
+        n = _patch_proc(monkeypatch, MON, {leader.pid}, status=status)
+        assert MON.session_processes(leader.pid, born) == ([], 1)
+        assert n["status"][leader.pid] == (1 if again is None else 2)          # 初回の片側の欠測は読み直さない
+    finally:
+        _stop(leader)
+
+
+def test_values_back_after_both_were_missing_are_used_as_read(monkeypatch) -> None:
+    leader, born = _leader()
+    try:
+        _patch_proc(monkeypatch, MON, {leader.pid},
+                    status=lambda pid, k, real: (None, None, "sleep") if k == 1 else (100, 200, "sleep"))
+        assert MON.session_processes(leader.pid, born) == ([{"pid": leader.pid, "comm": "sleep", "rss": 100, "hwm": 200,
+                                                             "born": born}], 0)
+    finally:
+        _stop(leader)
+
+
+@pytest.mark.parametrize("outcome", ["values", "gone"])
+@pytest.mark.parametrize("late_at", ["first_read", "recheck"])
+def test_the_shared_deadline_is_checked_before_reading_again_and_before_taking_a_success(monkeypatch, outcome,
+                                                                                         late_at) -> None:
+    """一覧に共通の期限（審査 B）：読み直しを始める前に過ぎていれば、値の復帰や消滅を採らない。読み直しの途中で過ぎた
+    成功も採らない。"""
+    leader, born = _leader()
+    clock = _Clock()
+    monkeypatch.setattr(MON, "time", clock)
+    try:
+        def stat(pid, k, real):
+            if k == 2 and late_at == "recheck":
+                clock.t += MON.EXIT_RECHECK_BUDGET_SECONDS + 0.001               # 読み直しの途中で期限を過ぎる
+                if outcome == "gone":
+                    _stop(leader)
+            return real(str(pid))
+
+        def status(pid, k, real):
+            if k == 1:
+                if late_at == "first_read":
+                    clock.t += MON.EXIT_RECHECK_BUDGET_SECONDS + 0.001           # 読み直しを始める前に期限を過ぎる
+                return None, None, "sleep"
+            return real(str(pid))
+        _patch_proc(monkeypatch, MON, {leader.pid}, stat=stat, status=status)
+        settled = {}
+        assert MON.session_processes(leader.pid, born, settled) == ([], 1) and settled == {}
+    finally:
+        _stop(leader)
+
+
+def test_several_processes_share_one_deadline_and_never_sleep_past_it(monkeypatch) -> None:
+    leader, born = _leader(("bash", "-c", "sleep 30 & sleep 30 & wait"))
+    try:
+        pids = {p["pid"] for p in MON.session_processes(leader.pid, born)[0]} - {leader.pid}
+        assert len(pids) == 2
+        clock = _Clock()
+        monkeypatch.setattr(MON, "time", clock)
+
+        def status(pid, k, real):
+            if k == 1:
+                return None, None, "sleep"
+            clock.t += 0.45                                                   # 一つ目の読み直しで予算の大半を使う
+            return 100, 200, "sleep"
+        _patch_proc(monkeypatch, MON, pids, status=status)
+        settled = {}
+        procs, unreadable = MON.session_processes(leader.pid, born, settled)
+        assert {p["pid"] for p in procs} & pids != set() and len({p["pid"] for p in procs} & pids) == 1
+        assert unreadable == 1 and settled == {"values": 1}                    # 二つ目は共通の期限の外：読めない
+        monkeypatch.setattr(MON, "EXIT_RECHECK_BUDGET_SECONDS", 0.0105)
+        _patch_proc(monkeypatch, MON, pids, status=lambda pid, k, real: (None, None, "sleep"))
+        clock.slept.clear()
+        start = clock.t
+        assert MON.session_processes(leader.pid, born)[1] == 2
+        assert sum(clock.slept) <= 0.0105 + 1e-9 and all(s >= 0 for s in clock.slept)   # 残りの時間を越えて待たない
+        assert clock.t - start <= 0.0105 + 1e-9
+    finally:
+        _stop(leader)
+
+
+OVER_KB = 2 * 1024 * 1024 + 1                                          # 2 GiB ＋ 1 KiB（上限 2 GiB を超える）
+
+
+class _ProcFiles:
+    """/proc のファイルの読みの境界（mon.Path）で、選んだ pid の stat・status・comm の読みを差し替える。ほかは本物。
+    handler(k, real_read) は、その種類の k 回目（1 から）の読みの中身を返すか、例外を投げる。"""
+
+    def __init__(self, mon, pid: int, **handlers) -> None:
+        self.mon, self.pid, self.real, self.handlers = mon, pid, mon.Path, handlers
+        self.calls = dict.fromkeys(handlers, 0)
+
+    def __call__(self, *args):
+        path = self.real(*args)
+        parts = str(path).split("/")
+        if len(parts) == 4 and parts[1] == "proc" and parts[2] == str(self.pid) and parts[3] in self.handlers:
+            return _ProcFile(self, parts[3], path)
+        return path
+
+
+class _ProcFile:
+    def __init__(self, owner: _ProcFiles, kind: str, path) -> None:
+        self.owner, self.kind, self.path = owner, kind, path
+
+    def read_text(self) -> str:
+        self.owner.calls[self.kind] += 1
+        return self.owner.handlers[self.kind](self.owner.calls[self.kind], self.path.read_text)
+
+
+def _status_with(text: str, rss_kb, hwm_kb) -> str:
+    """本物の status の中身の VmRSS・VmHWM を、与えた値に替える（None はその欄を除く）。"""
+    lines = [line for line in text.splitlines() if not line.startswith(("VmRSS:", "VmHWM:"))]
+    lines += [f"VmRSS:\t{rss_kb} kB"] if rss_kb is not None else []
+    lines += [f"VmHWM:\t{hwm_kb} kB"] if hwm_kb is not None else []
+    return "\n".join(lines) + "\n"
+
+
+def _vanishing_comm(leader):
+    """comm を開く時には、もう終わって回収されている（status を読んだ直後に終わったプロセス）。"""
+    def comm(k, real):
+        _stop(leader)
+        raise FileNotFoundError(errno.ENOENT, "comm がない")
+    return comm
+
+
+def proc_file_scenario(mon, leader, scenario: str) -> _ProcFiles:
+    """ファイルの読みの境界で作る場面（③ と独立の検算の回帰に使う）。
+    initial_one_sided：初回の status で VmRSS 欠測・VmHWM＝2 GiB＋1 KiB、その直後に終わって comm がない。
+    initial_both_over：初回の status で両欄とも 2 GiB＋1 KiB、その直後に終わって comm がない。
+    recheck_values_then_exit：初回は両欄欠測、読み直しの status で両欄 2 GiB＋1 KiB を読んだ直後に終わる。
+    recheck_one_sided_then_exit：初回は両欄欠測、読み直しの status で VmHWM だけ 2 GiB＋1 KiB を読んだ直後に終わる。
+    both_missing_then_gone：初回は両欄欠測、読み直しの前に終わって消える（短命のプロセスの消滅の確認は保つ）。"""
+    def status(k, real):
+        text = real()
+        if scenario == "initial_one_sided":
+            return _status_with(text, None, OVER_KB)
+        if scenario == "initial_both_over":
+            return _status_with(text, OVER_KB, OVER_KB)
+        if k == 1:
+            if scenario == "both_missing_then_gone":
+                _stop(leader)
+            return _status_with(text, None, None)
+        rss = OVER_KB if scenario == "recheck_values_then_exit" else None
+        _stop(leader)                                                     # 値を読んだ直後に終わる
+        return _status_with(text, rss, OVER_KB)
+    return _ProcFiles(mon, leader.pid, status=status, comm=_vanishing_comm(leader))
+
+
+@pytest.mark.parametrize("scenario,expected", [
+    ("initial_one_sided", "unreadable"), ("initial_both_over", "kept"), ("recheck_values_then_exit", "unreadable"),
+    ("recheck_one_sided_then_exit", "unreadable"), ("both_missing_then_gone", "gone")])
+def test_values_read_from_status_are_not_lost_when_the_process_ends_right_after(monkeypatch, scenario,
+                                                                                 expected) -> None:
+    """審査（再審査 6406983700）の 1：status を読んだ後に名前の読み（comm）が消えても、得た値を失わない。名前は同じ status
+    の Name 欄から取る。片側の欠測は必ず読めない。値を得た後に同一性を確かめられなければ読めない。"""
+    leader, born = _leader()
+    try:
+        monkeypatch.setattr(MON, "Path", proc_file_scenario(MON, leader, scenario))
+        procs, unreadable = MON.session_processes(leader.pid, born)
+    finally:
+        _stop(leader)
+    if expected == "kept":
+        assert unreadable == 0 and [(p["pid"], p["rss"], p["hwm"], p["comm"]) for p in procs] == [
+            (leader.pid, OVER_KB * 1024, OVER_KB * 1024, "sleep")]          # 既知の超過が上限の判定に届く
+    else:
+        assert procs == [] and unreadable == (1 if expected == "unreadable" else 0)
+
+
+def test_the_name_comes_from_the_same_status_read(monkeypatch) -> None:
+    leader, born = _leader()
+    try:
+        files = _ProcFiles(MON, leader.pid, comm=lambda k, real: (_ for _ in ()).throw(AssertionError("comm を読んだ")))
+        monkeypatch.setattr(MON, "Path", files)
+        procs, unreadable = MON.session_processes(leader.pid, born)
+        assert unreadable == 0 and [p["comm"] for p in procs] == ["sleep"] and files.calls["comm"] == 0
+        files = _ProcFiles(MON, leader.pid, status=lambda k, real: "".join(
+            line + "\n" for line in real().splitlines() if not line.startswith("Name:")))
+        monkeypatch.setattr(MON, "Path", files)
+        assert MON.session_processes(leader.pid, born) == ([], 1)         # Name 欄がない：形の誤り
+    finally:
+        _stop(leader)
+
+
+@pytest.mark.parametrize("at", [1, 2])
+def test_a_stat_without_its_closing_parenthesis_is_unreadable(monkeypatch, at) -> None:
+    """審査の 2：stat の形の誤り（閉じ括弧がない）は、初回でも読み直しでも読めない。例外を外に出さない。"""
+    leader, born = _leader()
+    try:
+        files = _ProcFiles(MON, leader.pid,
+                           stat=lambda k, real: real().replace(")", "") if k == at else real(),
+                           status=lambda k, real: _status_with(real(), None, None) if k == 1 else real())
+        monkeypatch.setattr(MON, "Path", files)
+        assert MON.session_processes(leader.pid, born) == ([], 1)
+    finally:
+        _stop(leader)
+
+
+def _count_rechecks(monkeypatch, clock):
+    """_recheck_once を呼んだ時の模擬の時計の時刻を覚える。"""
+    times = []
+    real = MON._recheck_once
+
+    def counted(*args):
+        times.append(clock.t)
+        return real(*args)
+    monkeypatch.setattr(MON, "_recheck_once", counted)
+    return times
+
+
+def test_no_rereading_starts_after_the_deadline_while_getting_the_pidfd(monkeypatch) -> None:
+    leader, born = _leader()
+    try:
+        clock = _Clock()
+        monkeypatch.setattr(MON, "time", clock)
+        real_open = os.pidfd_open
+
+        def slow_open(pid, *a):
+            clock.t += MON.EXIT_RECHECK_BUDGET_SECONDS + 0.25                # pidfd を取る間に期限が来る
+            return real_open(pid, *a)
+        monkeypatch.setattr(os, "pidfd_open", slow_open)
+        times = _count_rechecks(monkeypatch, clock)
+        _patch_proc(monkeypatch, MON, {leader.pid}, status=_missing_first)
+        assert MON.session_processes(leader.pid, born) == ([], 1) and times == []
+    finally:
+        _stop(leader)
+
+
+def test_no_rereading_starts_after_the_deadline_while_waiting_and_no_wait_after_the_last_try(monkeypatch) -> None:
+    leader, born = _leader()
+    try:
+        clock = _Clock()
+        monkeypatch.setattr(MON, "time", clock)
+        monkeypatch.setattr(MON, "EXIT_RECHECK_WAIT_SECONDS", 0.25)
+        monkeypatch.setattr(MON, "EXIT_RECHECK_BUDGET_SECONDS", 0.625)      # 2 進で割り切れる値（時計の丸めを避ける）
+        times = _count_rechecks(monkeypatch, clock)
+        _patch_proc(monkeypatch, MON, {leader.pid}, status=lambda pid, k, real: (None, None, "sleep"))
+        start = clock.t
+        assert MON.session_processes(leader.pid, born) == ([], 1)
+        assert times == [start, start + 0.25, start + 0.5]                   # 待つ間に期限が来たら、もう読み直さない
+        assert clock.slept == [0.25, 0.25, 0.125] and clock.t == start + 0.625
+        monkeypatch.setattr(MON, "EXIT_RECHECK_TRIES", 3)
+        monkeypatch.setattr(MON, "EXIT_RECHECK_BUDGET_SECONDS", 100.0)
+        times.clear()
+        clock.slept.clear()
+        assert MON.session_processes(leader.pid, born) == ([], 1)
+        assert len(times) == 3 and clock.slept == [0.25, 0.25]               # 最後の回の後は待たない
+    finally:
+        _stop(leader)
+
+
+@pytest.mark.parametrize("scenario,expected", [
+    ("both_missing_then_gone", "refused_before_claim"), ("initial_one_sided", "unconfirmed"),
+    ("initial_both_over", "unconfirmed"), ("recheck_values_then_exit", "unconfirmed")])
+def test_the_acceptance_keeps_values_read_before_the_process_ended(repo, monkeypatch, scenario, expected) -> None:
+    """③ の受理の回帰（再審査 6406983700 の 1）：札の前の拒否の記録で、status の値を読んだ直後にプロセスが終わって
+    comm が消えても、札の前の拒否（残り 0）にしない。両欄が最初からなく消えたときだけ refused_before_claim。"""
+    record = _refusal_record(repo)
+    leader, remnants = session_with_proc_files(MON, scenario)
+    try:
+        acc, _files = MON.acceptance(repo=repo["work"], step="smoke", record=record, out=repo["tmp"] / "smoke",
+                                     inp=None, monitor_exit=MON.EXIT_NOT_CLEAN, monitor_stdout=repo["tmp"] / "e",
+                                     monitor_stderr=repo["tmp"] / "e", tool=S3, git=S3.Git(repo["work"]),
+                                     remnants=remnants, attempts_dir=repo["local"])
+    finally:
+        _stop(leader)
+    assert acc["outcome_class"] == expected and acc["canonical_state"] == "absent"
+
+
+def session_with_proc_files(mon, scenario: str):
+    """手で作ったセッション（sleep を一つ）と、ファイルの読みの境界で場面を作って残りを確かめる呼び出し。
+    差し替えは、その呼び出しの間だけ（受理のほかの読みには触れない）。③ と独立の検算の受理の回帰に使う。"""
+    leader, born = _leader()
+    files = proc_file_scenario(mon, leader, scenario)
+
+    def remnants(sid, b):
+        real = mon.Path
+        mon.Path = files
+        try:
+            procs, unreadable = mon.session_processes(leader.pid, born)
+        finally:
+            mon.Path = real
+        return len(procs), unreadable
+    return leader, remnants
+
+
+def _refusal_record(repo):
+    """札の前の拒否の記録（終了の値 2、札なし、ほかの条件は正常）を作る。"""
+    repo["local"].mkdir(exist_ok=True)
+    (repo["tmp"] / "smoke").mkdir(exist_ok=True)
+    record = repo["tmp"] / "rec"
+    record.mkdir()
+    (record / "tool_stdout.txt").write_text("")
+    (record / "tool_stderr.txt").write_text("走らせない：x\n")
+    ext = {"started": True, "exit_code": 2, "stopped_by_monitor": None, "session": {"sid": 1, "born": 1},
+           "child_stopped": True, "tool_stdout_category": "empty", "tool_stderr_category": "tool_refusal_line",
+           "monitor_verdict": {}}
+    (record / "external.json").write_text(json.dumps(ext))
+    (repo["tmp"] / "e").write_text("")
+    return record
+
+
+@pytest.mark.parametrize("error", [OSError("VmRSS を読めない"), ValueError("形が違う"), IndexError("欄がない")])
+def test_the_monitor_stops_when_its_own_rss_cannot_be_read(tmp_path, monkeypatch, error) -> None:
+    limits = MON.limits_of(FIXED, "analysis") | {"deadline_seconds": 30}
+    record = tmp_path / "rec"
+    record.mkdir()
+
+    def broken():
+        raise error
+    monkeypatch.setattr(MON, "self_rss", broken)
+    result = {"oom_kills_before": MON.oom_kills(MON.effective_cgroup())}
+    rc = MON._supervise(result, [sys.executable, "-c", "import time; time.sleep(30)"], tmp_path, tmp_path / "out",
+                        record, [tmp_path / "out", record], limits, "analysis")
+    ext = json.loads((record / "external.json").read_text())
+    assert rc == MON.EXIT_NOT_CLEAN and ext["stopped_by_monitor"] == "monitor_self_unreadable"
+    assert ext["child_stopped"] is True and ext["proc_missing_settled"] == {"gone": 0, "values": 0}
+
+
+@pytest.mark.parametrize("where,expected", [("none", "refused_before_claim"), ("first", "unconfirmed"),
+                                            ("recheck", "unconfirmed")])
+def test_the_acceptance_does_not_depend_on_where_a_read_error_happens(repo, monkeypatch, where, expected) -> None:
+    """③ の受理の回帰（審査 A）：札の前の拒否の記録で、残りの確かめの読みの誤りが最初の stat でも読み直しの stat でも、
+    分類は同じ（読めない → 札の前の拒否にしない）。誤りがなく消えたときだけ refused_before_claim。"""
+    repo["local"].mkdir()
+    (repo["tmp"] / "smoke").mkdir()
+    record = repo["tmp"] / "rec"
+    record.mkdir()
+    (record / "tool_stdout.txt").write_text("")
+    (record / "tool_stderr.txt").write_text("走らせない：x\n")
+    ext = {"started": True, "exit_code": 2, "stopped_by_monitor": None, "session": {"sid": 1, "born": 1},
+           "child_stopped": True, "tool_stdout_category": "empty", "tool_stderr_category": "tool_refusal_line",
+           "monitor_verdict": {}}
+    (record / "external.json").write_text(json.dumps(ext))
+    (repo["tmp"] / "e").write_text("")
+    leader, remnants = session_with_read_error(monkeypatch, MON, where)
+    try:
+        acc, _files = MON.acceptance(repo=repo["work"], step="smoke", record=record, out=repo["tmp"] / "smoke", inp=None,
+                                    monitor_exit=MON.EXIT_NOT_CLEAN, monitor_stdout=repo["tmp"] / "e",
+                                    monitor_stderr=repo["tmp"] / "e", tool=S3, git=S3.Git(repo["work"]),
+                                    remnants=remnants, attempts_dir=repo["local"])
+    finally:
+        _stop(leader)
+    assert acc["outcome_class"] == expected and acc["canonical_state"] == "absent"
+    assert acc["supervision"]["remnants_external_readable"] is (where == "none")
 
 
 def test_the_monitor_stops_only_this_session_and_counts_what_remains() -> None:
