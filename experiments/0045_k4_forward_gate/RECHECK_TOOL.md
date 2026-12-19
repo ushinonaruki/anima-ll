@@ -91,7 +91,7 @@
      symlink・ハードリンクの別名がない）。`--out` と二つの入力が重ならない。解析の封印に結果の本体の名がある
   5. 正本の再照合と、照合のあいだに main が動いていないこと
 - **一度だけ**：正本に共有の札 `refs/heads/claims/0045-k4-study3/recheck/<事前登録の SHA-256>` を「ないときだけ」作る
-  （`gate._create_shared_claim`）。札の中身は ③ の段と同じ欄に、`recheck_files` と `inputs` を足したもの。`inputs` は入力の
+  （`gate._create_shared_claim`）。札の中身は ③ の段と同じ欄（`git_config`：道具の git の自動の保守の停止の実効の値を含む。最初の fetch の前に確かめ、取得できなければ止める）に、`recheck_files` と `inputs` を足したもの。`inputs` は入力の
   期待の SHA-256 で、札の前に入力から計算せず、正本の本番と解析の受理された結末（封印の SHA-256 と、解析の公開の報告の結果の
   SHA-256）から取る。push の成否が分からなければ未確定（走らせ直さない）
 - **worker**（`study3.run_worker_monitored` の見張りの中。上限は固定の設計の independent_recheck：60 分・各プロセス 2 GiB・
