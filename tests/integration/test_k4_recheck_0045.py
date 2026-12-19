@@ -485,6 +485,7 @@ RR = _shared("run_recheck_0045_test", EXP / "run_recheck_0045.py")
 S3, G, MON = H.S3, H.G, H.MON
 DIGEST = S3.PREREG_SHA256
 FIXED = H.FIXED
+no_real_capacity2_computation = H.no_real_capacity2_computation   # 実物の固定の設計から capacity2 の組を算出しない（自動）
 
 
 def recheck_runs() -> dict[int, dict]:

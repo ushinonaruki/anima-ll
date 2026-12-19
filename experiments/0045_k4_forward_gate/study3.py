@@ -13,7 +13,12 @@
   あれば、出力先・計算機・事前登録の版に依らずに走らない（その段と後の段のもの）
 - 前提：どの段も、関門の valid_pass（main の関門の 3 つの記録が事前登録の SHA-256 と同じで、正本の関門の札の先端が記録と同じ）を
   札の前に確かめる
-- 段の順：smoke は容量の試験、本番は容量の試験と smoke、解析は本番が、それぞれ正本で完了し、外部の監督を含めて受理された
+- 容量の試験に限る一回限りの変更（#233 の受理版 v0.3、study3_capacity_amendment.md）：旧段 capacity は R2 があるので永久に
+  走らない。新しい段 capacity2 は、変更文書 §4 の規則の一組（seeds_reserved の上端の最大の次の 8 個）を使い、本実行は
+  monitor_0045.py launch が正本の起動の札を今回作ったときだけ一度走る（§7）。capacity2・smoke・本番は、走る前に旧容量の状態
+  （main と作業木の R2 のちょうど 1 件・旧段の共有の札 0 件・固定の SHA-256）を照合する（§5）。変更文書の SHA-256 は照合の
+  ファイルとして、札・記録の meta・承認・外部の受理・解析・検算の来歴に入る（§6）
+- 段の順：smoke は capacity2、本番は capacity2 と smoke、解析は本番が、それぞれ正本で完了し、外部の監督を含めて受理された
   ことを確かめる（main の札・結末（final_check を除いたもの）・外部の受理の記録 study3-<段>-external-<SHA>.json、正本の札の
   先端・木・中身、承認の記録の prior_acceptance の審査の URL と外部の受理の記録の SHA-256。#226 と同じ形）
 - OP1：承認の記録の contract_tests を、決めた組（① 既存の契約テスト（旧い技術用の合成の seed を使う）と seed を使わないテスト、
@@ -38,6 +43,8 @@ import os
 import re
 import resource
 import signal
+import stat
+import subprocess
 import sys
 import time
 import traceback
@@ -66,19 +73,56 @@ ATTEMPTS_DIR = ROOT / ATTEMPTS_REL
 PREREG_REL = f"{EXP_REL}/study3_preregistration.json"
 PREREG_SHA256 = "9f18939ab9509fb68a80be4bd928caf30ceb26a5229bd7378fe9517e28a6f642"
 PREREG_ID = f"{PREREG_REL} v0.2"
-CHECKED_FILES = dict(G.CHECKED_FILES) | {"preregistration": (PREREG_REL, PREREG_SHA256)}
+# 容量の試験に限る一回限りの変更（#233 の受理版 v0.3。本人の方針決定 2026-12-19）。この文書の SHA-256 を照合のファイルに入れ、
+# 札・記録の meta・承認・外部の受理・解析・検算の来歴に引き継ぐ（変更文書 §6）
+AMENDMENT_REL = f"{EXP_REL}/study3_capacity_amendment.md"
+AMENDMENT_SHA256 = "25c87751d5cae330797d2b0cf9816ddc53fe5cb80c3d158efd371ebe7b0a786e"
+CHECKED_FILES = dict(G.CHECKED_FILES) | {"preregistration": (PREREG_REL, PREREG_SHA256),
+                                         "capacity_amendment": (AMENDMENT_REL, AMENDMENT_SHA256)}
+# 変更文書 §2 の原形を保つ記録（基準 commit ace58e84 の全桁の SHA-256）。旧承認 R1 と #231 の外部の受理の記録 R2
+OLD_APPROVAL_REL = f"{APPROVALS_REL}/study3_capacity.json"
+OLD_APPROVAL_SHA256 = "2022eb32bbf0ffd862f788459d319b934a9aebef0c887f644de747ab71c5a9ff"
+OLD_EXTERNAL_SHA256 = "c01ffdfc396a695648310fc4f674a19c075ad41968f0c7b2333decbabcf6f445"
+FIXED_SHAS = {"fixed_before_gate": "360bbf95bc6435f5baa163bd470bc1ad2f1f7058b91d587467fd6f7eee852bc1",
+              "declaration": "898394b45ef09458510172b50888a0c570653dfae7325e8e0fa6135c84fc6fbe",
+              "preregistration": PREREG_SHA256}
 TOOL_FILES = (f"{EXP_REL}/study3.py", f"{EXP_REL}/study3_measure.py", f"{EXP_REL}/study3_checks.py",
               f"{EXP_REL}/study3_analysis.py", f"{EXP_REL}/monitor_0045.py", f"{EXP_REL}/run_study3_contract.py",
               f"{EXP_REL}/seed_recheck_0045.py", f"{EXP_REL}/run_contract_seeds.py",
               f"{EXP_REL}/gate.py", f"{EXP_REL}/k4.py", "experiments/0042_as2b_rule_weight_transplant/measure.py",
               "experiments/as2b_choice/as2b.py", "experiments/as1_closed_loop/as1.py")
 MONITOR_REL = f"{EXP_REL}/monitor_0045.py"
-STEPS = ("capacity", "smoke", "main", "analysis")
-MEASURE_STEPS = ("capacity", "smoke", "main")
-PRIOR = {"capacity": (), "smoke": ("capacity",), "main": ("capacity", "smoke"), "analysis": ("main",)}
-WALL_KEY = {"capacity": "capacity_test", "smoke": "smoke", "main": "main_measurement", "analysis": "analysis"}
+# 旧段 capacity は R2 があるので、今の拒否の規則のまま永久に走らない（変更文書 §5）。新しい段 capacity2 は一度だけ（§7）
+STEPS = ("capacity", "capacity2", "smoke", "main", "analysis")
+MEASURE_STEPS = ("capacity", "capacity2", "smoke", "main")
+CAPACITY_STEPS = ("capacity", "capacity2")
+PRIOR = {"capacity": (), "capacity2": (), "smoke": ("capacity2",), "main": ("capacity2", "smoke"), "analysis": ("main",)}
+WALL_KEY = {"capacity": "capacity_test", "capacity2": "capacity_test", "smoke": "smoke", "main": "main_measurement",
+            "analysis": "analysis"}
+OLD_STATE_STEPS = ("capacity2", "smoke", "main")         # 走る前に旧容量の状態（§5）を照合する段
+LAUNCH_STEPS = ("capacity2",)                             # 本実行の前に、起動側が正本の起動の札を取る段（§7）
 CLAIM_REF_PREFIX = "refs/heads/claims/0045-k4-study3"
-CLAIM_REF_FORM = re.compile(rf"^{re.escape(CLAIM_REF_PREFIX)}/({'|'.join(STEPS)}|contract)/[0-9a-f]{{64}}$")
+CLAIM_REF_FORM = re.compile(rf"^{re.escape(CLAIM_REF_PREFIX)}/({'|'.join(STEPS)}|contract|launch)/[0-9a-f]{{64}}$")
+# 起動の札：GO・作業木・計算機に依らない一つだけの ref（名は変更文書の SHA-256）。共有の札（段/<事前登録の SHA-256>）とは別
+LAUNCH_REF = f"{CLAIM_REF_PREFIX}/launch/{AMENDMENT_SHA256}"
+LAUNCH_KEYS = {"experiment", "step", "prereg_sha256", "amendment_sha256", "approval_sha256", "monitor_sha256",
+               "repo_head", "token_sha256", "created_at", "dry_run_external_sha256", "p4", "git_config"}
+# monitor の external.json と受理の記録に写す起動の札の欄（これだけ）
+LAUNCH_RECORD_KEYS = {"ref", "commit", "verified", "token_sha256"}
+# 実運用の入口（study3.py・monitor_0045.py の口）で走らせる段。旧段 capacity は R2 の有無に依らず永久に走らない（§5）
+RETIRED_STEPS = ("capacity",)
+LAUNCH_TOKEN_ENV = "ANIMA_0045_LAUNCH_TOKEN"              # monitor が子の study3.py にだけ渡す（記録しない）
+# 道具の中の git（fetch を含む）で自動の保守を起こさない（変更文書 §8）。study3.Git の命令に毎回付ける
+GIT_SAFE_CONFIG = ("-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "core.fsmonitor=false")
+GIT_SAFE_VALUES = {"gc.auto": "0", "maintenance.auto": "false", "core.fsmonitor": "false"}
+CAPACITY_EXCEPTION_KEYS = {"amendment_sha256", "old_approval_sha256", "old_external_sha256", "decision",
+                           "amendment_acceptance", "disk_estimate"}
+# 承認の記録の capacity_exception が指す、確定した記録（変更文書 L6 の本人の決定、#233 の受理の審査、§9 の見積もりの版と
+# P1 の確定）。形ではなく値そのものと照らす（変更文書 §6 の 5）
+DECISION_URL = "https://github.com/ushinonaruki/obsidian-vault/commit/55d4c4c80d39c4e3cbf1ebc8c099352123810b6c"
+AMENDMENT_ACCEPTANCE_URL = "https://github.com/ushinonaruki/anima-ll/pull/233#pullrequestreview-6422781920"
+DISK_ESTIMATE = {"document": AMENDMENT_REL, "document_sha256": AMENDMENT_SHA256, "section": "§9",
+                 "p1_confirmed": "https://github.com/ushinonaruki/obsidian-vault/commit/3435c3bb2df85007ba31b195175378ec5ffeda8a"}
 EXPERIMENT = "0045_study3"
 CHECK_IDS = ("records",) + tuple(f"OP{i}" for i in range(1, 15))
 FAILURE_CATEGORIES = G.FAILURE_CATEGORIES
@@ -87,7 +131,8 @@ CONTRACT_SUITE = (                                            # OP1 の組①：
     "tests/integration/test_as1_contract.py", "tests/integration/test_as2b_contract.py",
     "tests/integration/test_as2b_rule_dependence_0039.py", "tests/integration/test_as2b_weight_extremes_0040.py",
     "tests/integration/test_as2b_rule_weight_direction_0041.py", "tests/integration/test_as2b_rule_weight_transplant_0042.py",
-    "tests/integration/test_k4_gate_0045.py", "tests/integration/test_k4_study3_0045.py")
+    "tests/integration/test_k4_gate_0045.py", "tests/integration/test_k4_study3_0045.py",
+    "tests/integration/test_k4_study3_capacity2_0045.py")
 GATE_SEED_MODULE = "tests/integration/test_k4_gate_0045_seeds.py"        # OP1 の組③：#222 の 54 件（再利用）
 STUDY3_SEED_MODULE = "tests/integration/test_k4_study3_0045_seeds.py"    # OP1 の組②：③ の 53 件（別の GO）
 CONTRACT_TEST_FILES = CONTRACT_SUITE + (GATE_SEED_MODULE, STUDY3_SEED_MODULE)
@@ -109,7 +154,8 @@ CONTRACT_RESULT_KEYS = {"kind", "commit", "go", "command", "test_files", "files_
 # 札（main の claim の tool_files。SHA-256 は事前登録に固定）と測定の commit の同一性で結ぶ
 GATE_SEEDS_SAME_FILES = (f"{EXP_REL}/k4.py", "experiments/as2b_choice/as2b.py", "experiments/as1_closed_loop/as1.py",
                          GATE_SEED_MODULE)
-EXTERNAL_KEYS = {"prereg_sha256", "step", "outcome_class", "accepted", "tool_exit_code", "tool_status", "failure_category",
+EXTERNAL_KEYS = {"prereg_sha256", "amendment_sha256", "step", "outcome_class", "accepted", "tool_exit_code", "tool_status",
+                 "failure_category",
                  "checks", "limits_within", "supervision", "external", "external_json_sha256", "local_records",
                  "local_record_sha256", "canonical_state", "canonical_claim_tip", "canonical_tip_tree",
                  "sealed_sha256_recomputed_matches"}
@@ -127,8 +173,45 @@ MIN_STEP_SECONDS = G.MIN_STEP_SECONDS
 
 # ---- 段の値（固定の設計から） --------------------------------------------------------------------------------------
 
+def _fixed_ranges(fixed: dict) -> dict[str, tuple[int, int]]:
+    """固定の設計 v0.2 の seeds_reserved の六つの範囲（関門の前に固定した入力。ここに新しい範囲を足さない）。"""
+    r = fixed["seeds_reserved"]
+    return {"main": tuple(r["main"]), "smoke": tuple(r["smoke_blind"]), "contract": tuple(r["contract_synthetic"]),
+            "gate": tuple(r["gate_synthetic"]), "gate_capacity": tuple(r["capacity_synthetic"]["gate"]),
+            "capacity": tuple(r["capacity_synthetic"]["study"])}
+
+
+def avoided_ranges(fixed: dict) -> list[tuple[int, int]]:
+    """固定の設計の avoided（「37000 番台…と 38000 番台…」の文）から、避ける範囲を機械的に読む。N 番台 ＝ N から、N の末尾の 0 の
+    桁の大きさの手前まで（37000 番台 ＝ 37000〜37999）。読めなければ ValueError（走らない）。"""
+    text = fixed["seeds_reserved"]["avoided"]
+    found = []
+    for m in re.finditer(r"(\d+) ?番台", str(text)):
+        n = int(m.group(1))
+        zeros = len(m.group(1)) - len(m.group(1).rstrip("0"))
+        if n <= 0 or zeros == 0:
+            raise ValueError("固定の設計の avoided を読めない")
+        found.append((n, n + 10 ** zeros - 1))
+    if not found:
+        raise ValueError("固定の設計の avoided を読めない")
+    return found
+
+
+def capacity2_seeds(fixed: dict) -> range:
+    """変更文書 §4 の規則：seeds_reserved の六つの範囲の上端の最大 M に対し、M＋1〜M＋8 の一組だけ。avoided に入るか、どれかの
+    範囲と重なれば ValueError（走らない。次の組を探さない）。入力は固定の設計だけ（関門の結果・資源の値・初回の記録を使わない）。"""
+    ranges = _fixed_ranges(fixed)
+    top = max(last for _first, last in ranges.values())
+    first, last = top + 1, top + 8
+    if any(first <= b and a <= last for a, b in [*ranges.values(), *avoided_ranges(fixed)]):
+        raise ValueError("capacity2 の組が、予約か避ける範囲と重なる（次の組を探さない）")
+    return range(first, last + 1)
+
+
 def step_seeds(step: str, fixed: dict) -> range:
-    """段の seed（固定の設計の seeds_reserved）。解析は本番の seed の記録を読む。"""
+    """段の seed（固定の設計の seeds_reserved。capacity2 は変更文書 §4 の規則）。解析は本番の seed の記録を読む。"""
+    if step == "capacity2":
+        return capacity2_seeds(fixed)
     r = fixed["seeds_reserved"]
     first, last = {"capacity": r["capacity_synthetic"]["study"], "smoke": r["smoke_blind"], "main": r["main"],
                    "analysis": r["main"]}[step]
@@ -141,14 +224,15 @@ def step_seeds(step: str, fixed: dict) -> range:
 
 
 def reserved_ranges(fixed: dict) -> dict[str, tuple[int, int]]:
-    r = fixed["seeds_reserved"]
-    return {"main": tuple(r["main"]), "smoke": tuple(r["smoke_blind"]), "contract": tuple(r["contract_synthetic"]),
-            "gate": tuple(r["gate_synthetic"]), "gate_capacity": tuple(r["capacity_synthetic"]["gate"]),
-            "capacity": tuple(r["capacity_synthetic"]["study"])}
+    """固定の設計の六つの範囲と、変更文書 §4 の capacity2 の組。旧容量（capacity）の 8 個体は、使用状況が不明なまま全段で禁止
+    （どの段でも自分の範囲にならない。capacity は走らない）。"""
+    seeds = capacity2_seeds(fixed)
+    return _fixed_ranges(fixed) | {"capacity2": (seeds[0], seeds[-1])}
 
 
 def forbidden_for(step: str, fixed: dict) -> list[tuple[int, int]]:
-    """OP14：その段の seed が重なってはいけない範囲（ほかの予約と使用済み）。範囲どうしが重ならないことも確かめる。"""
+    """OP14：その段の seed が重なってはいけない範囲（ほかの予約と使用済み）。範囲どうしが重ならないことも確かめる。
+    capacity2 にとって、旧容量の範囲は禁止（自分の範囲でない）。"""
     ranges = reserved_ranges(fixed)
     items = sorted(ranges.values())
     if any(a[1] >= b[0] for a, b in zip(items, items[1:])):
@@ -192,6 +276,26 @@ def checked_hashes(checked_files: dict) -> dict[str, str]:
 
 @dataclass
 class Git(G.Git):
+    def run(self, *args: str, input_bytes: bytes | None = None, env: dict | None = None, timeout: float = 120):
+        """関門の Git.run と同じ。命令ごとに GIT_SAFE_CONFIG（自動の gc・保守・fsmonitor を止める）を前に付ける。"""
+        return super().run(*GIT_SAFE_CONFIG, *args, input_bytes=input_bytes, env=env, timeout=timeout)
+
+    def maintenance_values(self) -> dict[str, str | None]:
+        """この Git の命令で見える git config の実効の値（読めない・終了の値が 0 でないものは None）。"""
+        values: dict[str, str | None] = {}
+        for key in GIT_SAFE_VALUES:
+            try:
+                res = self.run("config", "--get", key, timeout=60)
+                values[key] = res.stdout.decode("utf-8").strip() if res.returncode == 0 else None
+            except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+                values[key] = None
+        return values
+
+    def maintenance_problems(self) -> list[str]:
+        """この Git の命令で、自動の gc と保守が実効で止まっているか。取得できない値も問題にする（失敗したら閉じる）。"""
+        got = self.maintenance_values()
+        return [f"git の {k} が {v} と確かめられない" for k, v in GIT_SAFE_VALUES.items() if got.get(k) != v]
+
     def commit_files(self, files: dict[str, bytes], parent: str, message: str, timeout: float = 120,
                      time_left: Callable[[], float] | None = None) -> str:
         """関門の Git.commit_files と同じ（作業木に触れない・命令ごとに残りの時間で打ち切る）。commit の名だけが違う。"""
@@ -255,6 +359,123 @@ def load_approval(git: Git, step: str, rev: str = "HEAD") -> tuple[dict, str]:
 def fetch_claims(git: Git) -> None:
     """正本の札（関門と ③）の commit を手元に取る（札の中身・親子・木を照らす前に）。"""
     git.out("fetch", "--quiet", git.remote, "+refs/heads/claims/*:refs/remotes/claims-0045/*", timeout=300)
+
+
+def _sha_of_regular_file(path: Path) -> str | None:
+    """symlink をたどらず、通常のファイルだけを読んで SHA-256 を返す（読めない・通常でなければ None）。"""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)      # FIFO などで止まらない
+    except OSError:
+        return None
+    with os.fdopen(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            return None
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def old_capacity_problems(git: Git, attempts_dir: Path, digest: str = PREREG_SHA256) -> list[str]:
+    """変更文書 §5：旧容量の状態を、道具の定数と実物のバイトで照合する（承認の記録の自己申告で済ませない。失敗したら閉じる）。
+
+    - main の HEAD の木の attempts：段 capacity に当たる記録が、名前も中身も既知の R2 のちょうど 1 件
+    - 走らせる作業木の attempts：一覧を取れ（実のディレクトリ）、段 capacity に当たる記録が同じ R2 のちょうど 1 件（中身も一致）
+    - 正本：札の一覧を取れ、旧段 capacity の共有の札が 0 件
+    - R1（旧承認）と F1〜F3 の HEAD のバイトが、全桁の固定の SHA-256 と一致
+    欠落・余分・別の版・一覧を取れない・照合できないは、どれも問題として返す（呼ぶ側が拒否する）。
+    """
+    problems = []
+    pattern = step_record_pattern("capacity")
+    r2 = external_name("capacity", digest)
+    res = git.run("ls-tree", "--name-only", "HEAD", f"{ATTEMPTS_REL}/")
+    if res.returncode != 0:
+        return ["main の HEAD の attempts を一覧にできない"]
+    in_head = sorted(n for n in (Path(p).name for p in res.stdout.decode("utf-8").splitlines()) if pattern.match(n))
+    if in_head != [r2]:
+        problems.append("main の HEAD の旧段 capacity の記録が、既知の R2 のちょうど 1 件ではない")
+    raw = git.show("HEAD", f"{ATTEMPTS_REL}/{r2}")
+    if raw is None or hashlib.sha256(raw).hexdigest() != OLD_EXTERNAL_SHA256:
+        problems.append("main の HEAD の R2 の SHA-256 が、固定の値と違う")
+    try:
+        if attempts_dir.is_symlink() or not attempts_dir.is_dir():
+            raise OSError("not a real directory")
+        local = sorted(p.name for p in attempts_dir.iterdir() if pattern.match(p.name))
+    except OSError:
+        local = None
+    if local is None:
+        problems.append("走らせる作業木の attempts を一覧にできない（ないものとして扱わない）")
+    elif local != [r2] or _sha_of_regular_file(attempts_dir / r2) != OLD_EXTERNAL_SHA256:
+        problems.append("走らせる作業木の旧段 capacity の記録が、既知の R2 のちょうど 1 件ではない")
+    try:
+        refs = git.remote_refs(CLAIM_REF_PREFIX)
+        if any(r.startswith(f"{CLAIM_REF_PREFIX}/capacity/") for r in refs):
+            problems.append("正本に旧段 capacity の共有の札がある")
+    except AttemptRefused:
+        problems.append("正本の札の一覧を読めない")
+    raw = git.show("HEAD", OLD_APPROVAL_REL)
+    if raw is None or hashlib.sha256(raw).hexdigest() != OLD_APPROVAL_SHA256:
+        problems.append("main の HEAD の旧承認 R1 の SHA-256 が、固定の値と違う")
+    for name, want in FIXED_SHAS.items():
+        raw = git.show("HEAD", CHECKED_FILES[name][0])
+        if raw is None or hashlib.sha256(raw).hexdigest() != want:
+            problems.append(f"main の HEAD の {name} の SHA-256 が、固定の値と違う")
+    return problems
+
+
+def launch_marker_problems(git: Git, *, head: str, approval_sha256: str, monitor_sha256: str, digest: str,
+                           token_sha256: str, commit: str | None = None) -> list[str]:
+    """変更文書 §7：正本の起動の札（LAUNCH_REF）の照合。道具の側（launch_problems）・monitor の起動の前（run）・受理の C3 が
+    この一つの関数を使う。札の先端（commit を渡したときは、それと同じこと）、木がちょうど [launch.json]、親がちょうど [head]、
+    欄がちょうど LAUNCH_KEYS、実験・段・事前登録・変更文書・承認の記録・monitor の SHA-256・HEAD・token の SHA-256 が今回のもの。
+    確かめられないものは問題として返す（失敗したら閉じる）。"""
+    try:
+        tip = git.remote_refs(CLAIM_REF_PREFIX).get(LAUNCH_REF)
+    except (AttemptRefused, OSError, subprocess.SubprocessError):
+        return ["正本の札の一覧を読めない"]
+    if tip is None:
+        return ["正本に起動の札がない"]
+    if commit is not None and tip != commit:
+        return ["正本の起動の札の先端が、渡された札の commit と違う"]
+    try:
+        tree, parents, marker = _tree(git, tip), _parents(git, tip), _blob_json(git, tip, "launch.json")
+    except (AttemptRefused, OSError, subprocess.SubprocessError, ValueError):
+        return ["起動の札の木・親・中身を読めない"]
+    if tree != ["launch.json"] or parents != [head] or not isinstance(marker, dict) or set(marker) != LAUNCH_KEYS:
+        return ["起動の札の木・親・欄が決めた形でない"]
+    want = {"experiment": EXPERIMENT, "step": "capacity2", "prereg_sha256": digest, "amendment_sha256": AMENDMENT_SHA256,
+            "approval_sha256": approval_sha256, "monitor_sha256": monitor_sha256, "repo_head": head,
+            "token_sha256": token_sha256}
+    return [] if all(marker.get(k) == v for k, v in want.items()) else ["起動の札の中身が、今回の起動と合わない"]
+
+
+def token_sha256(token: str) -> str:
+    return hashlib.sha256(token.encode("ascii")).hexdigest()
+
+
+def launch_problems(git: Git, head: str, approval_sha256: str, monitor_sha256: str, digest: str,
+                    token: str | None) -> list[str]:
+    """変更文書 §7：capacity2 の本実行は、起動側が今回作った正本の起動の札の下でだけ走る（直接の起動・既存の札の流用を拒む）。
+    monitor から渡された token（記録しない）の形を確かめ、その SHA-256 で launch_marker_problems を照らす。monitor_sha256 は
+    承認の記録の monitor の SHA-256。札を読む前に fetch_claims で正本の札を手元に取っていること（prepare の順）。"""
+    if not (isinstance(token, str) and re.fullmatch(r"[0-9a-f]{64}", token)):
+        return ["起動の札の値が渡されていない（起動側を通さない直接の起動は走らない）"]
+    return launch_marker_problems(git, head=head, approval_sha256=approval_sha256, monitor_sha256=monitor_sha256,
+                                  digest=digest, token_sha256=token_sha256(token))
+
+
+def capacity_exception_problems(approval: dict) -> list[str]:
+    """capacity2 の承認の記録の capacity_exception（変更文書 §6 の 5）。三つの SHA-256・本人の決定・変更文書の受理・見積もりの版を、
+    形ではなく、道具に固定した確定の値そのものと照らす（別の決定・別の PR の URL や、null・空の見積もりは通らない）。"""
+    exc = approval.get("capacity_exception")
+    if not isinstance(exc, dict) or set(exc) != CAPACITY_EXCEPTION_KEYS:
+        return ["capacity_exception の欄"]
+    problems = []
+    if exc["amendment_sha256"] != AMENDMENT_SHA256 or exc["old_approval_sha256"] != OLD_APPROVAL_SHA256 \
+            or exc["old_external_sha256"] != OLD_EXTERNAL_SHA256:
+        problems.append("capacity_exception の SHA-256（変更文書・R1・R2）が固定の値と違う")
+    if exc["decision"] != DECISION_URL or exc["amendment_acceptance"] != AMENDMENT_ACCEPTANCE_URL:
+        problems.append("capacity_exception の本人の決定・変更文書の受理が、確定した記録と違う")
+    if exc["disk_estimate"] != DISK_ESTIMATE:
+        problems.append("capacity_exception の見積もりの版が、§9 と P1 の確定の記録と違う")
+    return problems
 
 
 def names_digest(names) -> str:
@@ -433,6 +654,8 @@ def check_approval(approval: dict, *, step: str, digest: str, files: dict[str, s
         problems.append("environment")
     if approval.get("seeds") != [seeds[0], seeds[-1]]:
         problems.append("seeds")
+    if step == "capacity2":
+        problems += capacity_exception_problems(approval)
     if step in MEASURE_STEPS:
         recheck = approval.get("seed_recheck") or {}
         scopes = recheck.get("scopes") if isinstance(recheck.get("scopes"), dict) else {}
@@ -459,8 +682,8 @@ def external_problems(ext, *, step: str, digest: str, claim_bytes: bytes, record
         return [f"{step} の外部の受理の記録の欄"]
     problems = []
     names = sorted([claim_name(step, digest), attempt_name(step, digest, "completed")])
-    if not (ext["prereg_sha256"] == digest and ext["step"] == step and ext["outcome_class"] == "accepted_completed"
-            and ext["accepted"] is True and ext["tool_exit_code"] == EXIT_DONE and ext["tool_status"] == "completed"
+    if not (ext["prereg_sha256"] == digest and ext["amendment_sha256"] == AMENDMENT_SHA256 and ext["step"] == step
+            and ext["outcome_class"] == "accepted_completed" and ext["accepted"] is True and ext["tool_exit_code"] == EXIT_DONE and ext["tool_status"] == "completed"
             and ext["failure_category"] is None):
         problems.append(f"{step} の外部の受理が、受理した完了ではない")
     if not (isinstance(ext["checks"], dict) and set(ext["checks"]) == set(EXTERNAL_CHECKS)
@@ -537,10 +760,11 @@ def verify_completed(git: Git, digest: str, prior: str, approval: dict,
         want_claim = {"prereg_id": PREREG_ID, "prereg_sha256": digest, "step": prior, "status": "started",
                       "measurement_commit": approval.get("measurement_commit"), "approval_sha256": prior_sha,
                       "go": prior_approval.get("go"), "checked_files": approval.get("checked_files"),
-                      "tool_files": approval.get("tool_files"), "environment": approval.get("environment")}
+                      "tool_files": approval.get("tool_files"), "environment": approval.get("environment"),
+                      "git_config": GIT_SAFE_VALUES}
         if any(claim_payload.get(k) != v for k, v in want_claim.items()) or \
                 set(claim_payload) != set(want_claim) | {"started_at", "head"}:
-            problems.append(f"{prior} の札の中身（段・状態・事前登録・承認・GO・測定の commit・環境・ファイル・道具）")
+            problems.append(f"{prior} の札の中身（段・状態・事前登録・承認・GO・測定の commit・環境・ファイル・道具・git の保守）")
         approval_then = git.show(str(claim_payload.get("head")), f"{APPROVALS_REL}/study3_{prior}.json")
         if approval_then is None or hashlib.sha256(approval_then).hexdigest() != prior_sha:
             problems.append(f"{prior} を走らせた時の承認の記録が、今の承認の記録と違う")
@@ -613,7 +837,7 @@ def _resources_ok(public: dict, limits: "G.Limits") -> bool:
 def _public_ok(prior: str, public: dict, digest: str, limits: "G.Limits") -> bool:
     """前の段の公開の報告の形（容量は固定の上限の中の資源の 4 つの量。新しい数の基準を置かない。smoke と本番は全確認 ok）。"""
     base = public.get("prereg_sha256") == digest and public.get("step") == prior and public.get("status") == "completed"
-    if prior == "capacity":
+    if prior in CAPACITY_STEPS:
         return base and set(public) == {"prereg_sha256", "step", "status", *RESOURCE_KEYS} and _resources_ok(public, limits)
     if prior in ("smoke", "main"):
         return base and set(public) == {"prereg_sha256", "step", "status", "checks"} and \
@@ -782,7 +1006,8 @@ def analysis_worker(step: str, decl: dict, fixed: dict, seeds, sealed, ctx: "Con
     _finish_worker(sealed, failed, {"stage": "done", "result_sha256": sealed.written["analysis_result.json"]})
 
 
-WORKERS = {"capacity": measure_worker, "smoke": measure_worker, "main": measure_worker, "analysis": analysis_worker}
+WORKERS = {"capacity": measure_worker, "capacity2": measure_worker, "smoke": measure_worker, "main": measure_worker,
+           "analysis": analysis_worker}
 
 
 def _worker_child(step, decl, fixed, seeds, sealed, ctx, prep_meta, log_path: Path) -> None:
@@ -902,6 +1127,9 @@ class Context:
     workers: dict = field(default_factory=lambda: dict(WORKERS))
     fetch: Callable[[Git], None] = fetch_claims
     gate_pass: Callable[[Git, dict], list[str]] = verify_gate_pass
+    old_capacity: Callable[[Git, Path], list[str]] = old_capacity_problems
+    launch_check: Callable[[Git, str, str, str, str, str | None], list[str]] = launch_problems
+    launch_token: str | None = None
     analysis_input: Path | None = None
     clock: Callable[[], float] = time.monotonic
     poll_seconds: float = G.POLL_SECONDS
@@ -936,7 +1164,7 @@ def public_report(step: str, digest: str, status: str, *, failed_checks: list[st
         return out | {"category": category}
     if status not in ("completed", "invalid"):
         raise ValueError("状態")
-    if step == "capacity":
+    if step in CAPACITY_STEPS:
         return out | ({k: resources[k] for k in RESOURCE_KEYS} if status == "completed" else {})
     checks = {c: ("fail" if c in (failed_checks or []) else "ok") for c in CHECK_IDS}
     if status == "completed" and any(v == "fail" for v in checks.values()):
@@ -960,10 +1188,25 @@ class Prepared:
     approval_sha256: str
     limits: "G.Limits"
     meta: dict
+    git_config: dict | None = None
 
 
-def prepare(step: str, fixed: dict, digest: str, out_dir: Path, ctx: Context) -> Prepared:
-    """札の前のすべての照合。どれかに当たれば AttemptRefused（seed に触れない・札を作らない）。"""
+def git_config_of(git) -> dict | None:
+    """道具の git の自動の保守の実効の値（§8）。決めた値とちょうど同じときだけ返し、ほかは None（呼ぶ側が拒否する）。"""
+    values = getattr(git, "maintenance_values", None)
+    got = values() if callable(values) else None
+    return dict(got) if got == GIT_SAFE_VALUES else None
+
+
+def prepare(step: str, fixed: dict, digest: str, out_dir: Path, ctx: Context, *, for_launch: bool = False) -> Prepared:
+    """札の前のすべての照合。どれかに当たれば AttemptRefused（seed に触れない・札を作らない）。
+
+    最初に、道具の git で自動の保守が実効で止まっていることを確かめる（最初の fetch の前。§8）。for_launch は、起動側
+    （monitor_0045.py launch）が起動の札を取る前に同じ照合を行うときだけ真にする（起動の札そのものの照合だけを除く）。
+    """
+    git_config = git_config_of(ctx.git)
+    if git_config is None:
+        raise AttemptRefused("道具の git で自動の gc・保守・fsmonitor が止まっていると確かめられない（最初の fetch の前）")
     seeds = step_seeds(step, fixed)
     files = G.check_files(ctx.root, ctx.checked_files)
     if files["preregistration"] != digest:
@@ -978,6 +1221,11 @@ def prepare(step: str, fixed: dict, digest: str, out_dir: Path, ctx: Context) ->
     problems = ctx.gate_pass(ctx.git, prereg)
     problems += check_approval(approval, step=step, digest=digest, files=files, tools=tools, environment=environment,
                                seeds=seeds, git=ctx.git, head=head)
+    if step in OLD_STATE_STEPS:
+        problems += ctx.old_capacity(ctx.git, ctx.attempts_dir)        # 旧容量の状態（§5）
+    if step in LAUNCH_STEPS and not for_launch:                        # 起動の札（§7）。承認の記録の monitor と結ぶ
+        problems += ctx.launch_check(ctx.git, head, approval_sha, approval.get("monitor_sha256"), digest,
+                                     ctx.launch_token)
     main_record = None
     for prior in PRIOR[step]:
         found, record = verify_prior(ctx.git, digest, prior, approval, fixed)
@@ -1028,7 +1276,8 @@ def prepare(step: str, fixed: dict, digest: str, out_dir: Path, ctx: Context) ->
             "measurement_commit": approval["measurement_commit"], "identity": identity,
             "analysis_input": None if analysis_input is None else str(analysis_input),
             "main_sealed_sha256": None if main_record is None else main_record["sealed_sha256"]}
-    return Prepared(seeds, files, tools, environment, head, approval, approval_sha, limits_for(step, fixed), meta)
+    return Prepared(seeds, files, tools, environment, head, approval, approval_sha, limits_for(step, fixed), meta,
+                    git_config)
 
 
 def run_step(step: str, decl: dict, fixed: dict, digest: str, out_dir: Path, ctx: Context) -> Outcome:
@@ -1038,7 +1287,7 @@ def run_step(step: str, decl: dict, fixed: dict, digest: str, out_dir: Path, ctx
     payload = {"prereg_id": PREREG_ID, "prereg_sha256": digest, "step": step, "status": "started",
                "started_at": G._now(), "measurement_commit": prep.approval["measurement_commit"], "head": prep.head,
                "approval_sha256": prep.approval_sha256, "go": prep.approval["go"], "checked_files": prep.files,
-               "tool_files": prep.tools, "environment": prep.environment}
+               "tool_files": prep.tools, "environment": prep.environment, "git_config": prep.git_config}
     ref = claim_ref(step, digest)
     claim_commit = ctx.git.commit_files({"claim.json": G._json_bytes(payload)}, prep.head,
                                         f"claim 0045 study3 {step} {digest}")
@@ -1280,6 +1529,8 @@ def main(argv: list[str] | None = None, *, ctx: Context | None = None) -> int:
     try:
         if args.publish == (args.step is not None) or (args.publish and args.execute):
             raise AttemptRefused("--step と --publish のどちらか一つだけを付ける（--publish に --execute は付けない）")
+        if args.step in RETIRED_STEPS:
+            raise AttemptRefused("旧段 capacity は永久に走らない（変更文書 §5。R2 の有無に依らない。代わりは capacity2）")
         root = ROOT if ctx is None else ctx.root
         checked = CHECKED_FILES if ctx is None else ctx.checked_files
         _prereg, digest = load_prereg(root / PREREG_REL, checked["preregistration"][1])
@@ -1296,7 +1547,8 @@ def main(argv: list[str] | None = None, *, ctx: Context | None = None) -> int:
             G.check_files(root, checked)
             print(f"事前登録と照合の対象を確かめた（事前登録の SHA-256 {digest}）。--execute がないので走らせない")
             return EXIT_DONE
-        ctx = ctx if ctx is not None else Context(git=Git(ROOT))
+        token = os.environ.pop(LAUNCH_TOKEN_ENV, None)       # monitor が capacity2 の本実行にだけ渡す値（記録しない）
+        ctx = ctx if ctx is not None else Context(git=Git(ROOT), launch_token=token)
         if args.input is not None:
             ctx.analysis_input = args.input
         outcome = run_step(args.step, decl, fixed, digest, args.out, ctx)

@@ -9,6 +9,9 @@
   契約テスト）→ 容量の試験 → 盲検の smoke → 本番 → 解析と独立の検算。どれも別の GO（§8 の順）
 - **#228 の静的審査の A〜E（6331820300）と残る 4 群（6335261217）**：研究の設計・標本・値・判定の基準を変えず、道具の欠陥と
   実行の境界だけを直した（§10 の対応表）
+- **容量の試験に限る変更（#233 v0.3、`study3_capacity_amendment.md`、SHA-256 `25c87751…786e`）**：初回の容量の試験は未確定・
+  不受理のまま、旧段 `capacity` は今の拒否の規則で永久に走らない。代わりの一度きりの段 `capacity2` を足し、smoke と本番の前段を
+  `capacity2` にした（§11）。研究の設計・標本・値・判定の基準・事前登録は変えない
 
 ## 1. ファイル
 
@@ -23,6 +26,7 @@
 | `seed_recheck_0045.py` | 手元の seed の範囲の照合の小さな共通の口（許した根の中の、先に決めた対象だけ） | 正本の全 branch の照合は `gate.scan_seed_mentions` |
 | `tests/integration/test_k4_study3_0045.py` | seed を使わないテスト（122 件） | |
 | `tests/integration/test_k4_study3_0045_seeds.py` | 合成の seed のテスト（53 件。まだ走らせない） | |
+| `tests/integration/test_k4_study3_capacity2_0045.py` | 容量の試験に限る変更の契約テスト（seed を使わない。§11。まだ集めていない・走らせていない） | `test_k4_study3_0045.py` の一時の正本と手で作った記録を使う |
 
 `gate.py` は凍結なので、`run_step`・`_settle`・`_finish`・`prepare`・`check_approval`・worker の監督の部分は、段の名前・
 札の場所・記録の名前・公開の報告に結び付いているため `study3.py` に同じ手順で置き直した（関数の形と順は関門のまま）。
@@ -83,9 +87,10 @@ S が NA の系の名ごとの数を足した。W の恒等と δ_C の 0 の内
 
 | 段 | seed | 前の段の条件 | 公開の出力 | 時間 |
 | --- | --- | --- | --- | --- |
-| `capacity` | 39453〜39460 | なし | 完了：最大 RSS（各・和）・時間・記録の大きさ。無効：状態だけ | 15 分 |
-| `smoke` | 39201〜39206 | 容量の完了 | 確認ごとの ok・fail | 15 分 |
-| `main` | 39001〜39200 | 容量の完了と smoke の完了（全 ok） | 確認ごとの ok・fail | 90 分 |
+| `capacity` | 39453〜39460 | なし（**永久に走らない**：R2 があるので今の拒否の規則に当たる。8 個体は全段で禁止） | — | — |
+| `capacity2` | 変更文書 §4 の規則（固定の設計の六つの範囲の上端の最大 M の M＋1〜M＋8。数は承認の記録で固定） | なし（§5 の旧状態・§7 の起動の札） | 完了：最大 RSS（各・和）・時間・記録の大きさ。無効：状態だけ | 15 分（`capacity_test`） |
+| `smoke` | 39201〜39206 | `capacity2` の完了と §5 の旧状態 | 確認ごとの ok・fail | 15 分 |
+| `main` | 39001〜39200 | `capacity2` の完了と smoke の完了（全 ok）と §5 の旧状態 | 確認ごとの ok・fail | 90 分 |
 | `analysis` | 本番の記録 | 本番の完了（全 ok） | 完了：全確認 ok と、封印した結果の SHA-256 だけ。無効：確認ごとの ok・fail（量を計算しない） | 60 分 |
 
 - 失敗は区分（`resource_limit`・`exception`）だけ、未確定は状態だけ。例外の本文・進捗・件数・時間は封印した技術の記録にだけ書く
@@ -289,3 +294,64 @@ seed のテスト・`src` が同じことで結ぶ）→ 3. 検算の道具の P
 | 2 公開と契約の札 | `--publish` は `check_checkout`（origin/main と同じ）と、書く直前の取り直しで HEAD と外部の受理の記録が変わっていないことを確かめる。札の push の成否不明は未確定（4）で、候補を手元に書き、走らせない。OP1 の照合に、名前ごとの結末（重複・余分なし、すべて passed）・両方の木・札の blob の不変を入れた |
 | 3 停止不能・残存不明 | 直接の子を起動の直後の pidfd で止め、終わりを有限の時間だけ待つ（`child_stopped`）。受理の残りの確認を、読めなかったもの 0 と残り 0 に分けた。正本の札の取得不能を `canonical_state: unknown` として `unconfirmed` にした |
 | 4 ディスクと検索範囲 | あるはずの場所の消失は 0 でなく読めない。範囲に `attempts/`・monitor の stdout・stderr を入れ、external.json と受理の出力に予約を置いて実測で照らす。seed の照合は、入力の判断が一つでも不正なら走査の前に止める |
+
+## 11. 容量の試験に限る変更（`capacity2`。#233 v0.3）
+
+変更文書 `study3_capacity_amendment.md`（SHA-256 `25c87751d5cae330797d2b0cf9816ddc53fe5cb80c3d158efd371ebe7b0a786e`）の
+§4〜§8 を、道具に次のとおり入れた。変更の対応・初回審査 #6424642994 の A〜E への対応・開発時のテストの計画は
+`study3_capacity2_implementation.md` に書いた。
+
+- **段**：`STEPS = (capacity, capacity2, smoke, main, analysis)`。`PRIOR`：`capacity2` はなし、smoke は `capacity2`、本番は
+  `capacity2` と smoke。`capacity2` の時間の上限は `capacity_test`。記録の名前の digest は F3 の SHA のまま。旧段の記録の名前の型
+  `^study3-capacity-` は `capacity2` の名前に当たらない
+- **旧段の恒久の拒否**：`RETIRED_STEPS = (capacity,)`。実運用の入口（`study3.py --step capacity`（dry run を含む）、monitor の計測の
+  口・`launch`・`accept`）で、R2 の有無に依らず拒否する。R2 があることによる今の拒否の規則も残る
+- **seed（§4）**：`capacity2_seeds(fixed)` は固定の設計の六つの範囲の上端の最大 M に対し M＋1〜M＋8 の一組だけ。`avoided` を
+  機械的に読み、読めない・重なるなら `ValueError` で走らない（次の組を探さない）。禁止の範囲（`forbidden_for`）は七つから自分を
+  除いた六つで、旧容量の範囲は今の段（capacity2・smoke・本番・解析）のすべてで禁止。**テストは実物の固定の設計から組を算出しない**
+  （`test_k4_study3_0045.py` の守りが、実物の予約が算出の関数に届く前に止め、そのテストを失敗にする）
+- **承認の記録（§6）**：`capacity2` は `capacity_exception` を要り、三つの SHA-256、本人の決定（`DECISION_URL`：vault 55d4c4c）、
+  変更文書の受理（`AMENDMENT_ACCEPTANCE_URL`：#233 の審査 6422781920）、見積もりの版（`DISK_ESTIMATE`：変更文書の §9 と SHA-256、
+  P1 の確定の vault 3435c3b）を、形ではなく値そのものと照らす（null・別の決定・別の審査は通らない）
+- **旧状態（§5。capacity2・smoke・本番の札の前）**：`old_capacity_problems`。main の HEAD の木と走らせる作業木の `attempts/` の
+  それぞれで R2 がちょうど 1 件（名前と全桁の SHA-256）、正本の旧段の札 0 件、R1 と F1〜F3 が全桁の固定の SHA-256
+- **起動の札（§7）**：
+  - 照合は一つの関数 `launch_marker_problems` にまとめ、道具（`launch_problems`）・monitor の監督の前・受理の C3 が同じものを使う。
+    先端（渡された commit と同じ）、木がちょうど `launch.json`、親がちょうど HEAD、欄がちょうど `LAUNCH_KEYS`、実験・段・事前登録・
+    変更文書・承認の記録・monitor（承認の記録の `monitor_sha256`）・HEAD・token の SHA-256
+  - 起動側 `monitor_0045.py launch --repo … --step capacity2 --approval … --out … --record … --dry-run-record <dry run の記録>
+    --dry-run-monitor-exit <dry run の monitor の終了の値> --w-remaining <P4 の W の残額>` は、札の前に次を確かめ、どれかが欠ければ
+    push も monitor の起動もしない（2。一回性を消費しない）：段と承認の記録の道、`--out`・`--record`・dry run の記録の綴り（別名なし）
+    と重なり、道具の git の保守の停止（最初の fetch の前）、この clone の試みの印がない、**commands 2**（`study3.prepare` の
+    `for_launch`：正本の取得先・GitHub の main・HEAD と origin/main・作業木・承認の記録と GO と道具と環境・`capacity_exception`・
+    関門の valid_pass・旧状態・seed の照合・`--out`・札と結末・追跡されないファイル）、**dry run**（同じ clone の道具を `--execute`
+    なしで、本実行と別の `--out` で起動し、道具の終了の値 0・stderr が空、監督の判定が clean で problems が空、止めた・残った・
+    読めないプロセス 0、子の終わりを確かめた、同じ HEAD・承認の記録・monitor・固定の設計、札に触れていない、dry run の monitor の
+    終了の値 0）、**commands 3b**（正本と HEAD の再照合、正本に起動の札がない、`--out` と `--record` の親が実の道・自分の所有・0700・
+    取り付けの場所でない、P4：`--out` の親の装置の実空き ≥ 1,600,000,000 かつ 実空き − W の残額 ≥ 2,680,000,000）、起動の前の資源
+  - そのうえで clone の git の管理の場所に試みの印を「ないときだけ」作り、正本に札を作成だけで作る。札は `launch.json`（上の欄に、
+    dry run の external.json の SHA-256・P4 の値・git の実効の値を足す。token の元の値は書かない）
+  - 終了の値：既にある・変化なし・取り合いに負けた 6、成否不明・先端の不一致 7、札の後に monitor が起動の前に拒否 8（消費済み。
+    monitor が external.json に記録）、同じ clone の二度目 9（push しない）。札の後はどの終わり方でも再挑戦しない。取得不明で正本に
+    札が見えないときも、別の clone・別の計算機から再挑戦しない（運用で止める。`study3_capacity2_implementation.md` §3）
+  - 監督の口（`run`）は、一度だけ使える札（`Ticket.consume`）を監督の前に使い、共通の照合を通したときだけ、token を子の
+    `study3.py` にだけ環境で渡す。別の token・使用済み・別の ref・別の先端は、study3.py を起動せずに `launch_ticket_unverified` で
+    記録する。コマンドの口からは札を渡せない（直接の本実行は拒む）。dry run は札を読み書きしない（`launch` は null）
+  - 受理は `capacity2` の C3 に共通の照合を足し、ほかの段で `launch` があれば偽。受理の記録に写す `launch` は
+    `LAUNCH_RECORD_KEYS`（ref・commit・verified・token_sha256）だけ
+- **来歴**：外部の受理の記録（`EXTERNAL_KEYS`）と独立の検算の受理に `amendment_sha256`。段の札と検算の札に `git_config`（道具の
+  git の実効の値）。前の段の照合と受理の C5 は、札の `git_config` が決めた値であることも求める
+- **git の自動の保守（§8）**：`study3.Git` は git の命令ごとに `-c gc.auto=0 -c maintenance.auto=false -c core.fsmonitor=false`
+  を付ける。study3・検算・OP1・launch は、最初の fetch の前に `git config --get` の実効の値（終了の値 0 で、決めた値と同じ）を
+  確かめ、取得できない・違うなら止める
+- **OP1 の子の pytest の一時の場所（§8）**：`run_study3_contract.py` は、親の `TMPDIR` の道の判断（絶対の実の道・空・0700・所有・
+  `--out` と同じ装置・既定の候補とその中の `pytest-of-*` の外・作業木と `--out` の外）を先にすべて終え、合ったときだけ決めた環境の
+  子で `tempfile.gettempdir()` を試す。実際の子（集める・走らせる）には `TMPDIR`・`PYTEST_DEBUG_TEMPROOT`・`PYTEST_ADDOPTS=
+  --basetemp=<TMPDIR>/basetemp-<collect|run>` を明示する（凍結の口の env_extra。口は変えない）。`--basetemp` を与えた pytest は
+  既定の候補の `pytest-of-<利用者>` を計算も片づけもしない。既定の候補の名前の一覧と TMPDIR の同一性を、集める前後・走らせる前後に
+  比べる。結果の `command` の形にこの三つを書き、手元の `public_summary.json` に git の実効の値と子の一時の場所を書く。テストの中で
+  子の pytest を起動する二つのテスト（`test_k4_study3_0045.py` と `test_k4_gate_0045.py` の名前を集めるテスト）も、同じ三つを
+  明示する
+- **seed の照合の装置番号（§8）**：対象を含むいちばん深い許した根の装置番号を基準にし、走査の前に対象を確かめる
+- **契約テスト**：`tests/integration/test_k4_study3_capacity2_0045.py`（seed を使わない）を `CONTRACT_SUITE` に足した。
+  **この PR では、どのテストも集めていない・走らせていない**（承認の範囲の外）

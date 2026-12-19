@@ -16,6 +16,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -1422,9 +1423,13 @@ def _complete_run(code=0, outcome="passed"):
 
 def test_the_default_names_are_the_54_collected_from_the_approved_module_without_running_it(tmp_path) -> None:
     """既定の 54 件の名前を、seed を使わずに集めて照合する（環境変数を置かないので、集めるだけで走らない）。"""
-    sealed = tmp_path / "sealed"
+    sealed, inner = tmp_path / "sealed", tmp_path / "inner_tmp"
     sealed.mkdir()
-    collected = R.collect_names(ROOT, [R.SEED_MODULE], {}, sealed)
+    inner.mkdir(mode=0o700)
+    # 子の pytest の一時の場所を、このテストの一時の場所の中に限る（既定の候補の pytest-of-<利用者> を計算も片づけもしない）
+    temp = {"TMPDIR": str(inner), "PYTEST_DEBUG_TEMPROOT": str(inner),
+            "PYTEST_ADDOPTS": "--basetemp=" + shlex.quote(str(inner / "basetemp"))}
+    collected = R.collect_names(ROOT, [R.SEED_MODULE], temp, sealed)
     assert collected is not None and len(collected) == R.EXPECTED_COUNT == len(set(collected)) == 54
     assert set(collected) == R.EXPECTED_NAMES
 
