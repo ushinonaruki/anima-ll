@@ -12,8 +12,10 @@ gate.py の scan_seed_mentions（study3.py が札の前に行う）。ChatGPT �
 - symlink はたどらない（ファイルもディレクトリも、symlink なら読まずに数える）。名前で除く場所（封印 sealed・.git・
   __pycache__・資格情報の場所）と、--exclude-root の場所（実行の場所・封印を持つ出力の場所など。実の道でも照らす）には入らない
 - 開く前に、ファイルごとに、祖先を含めて symlink がないこと（実の道 ＝ 絶対の道）、実の道が除外の中でないこと、別名がないこと
-  （ハードリンクの数が 1、対象の根と同じ装置）を確かめ、O_NOFOLLOW で開いて、開いたものが確かめたもの（装置・inode）と同じ
-  ことを確かめる。別名の疑い（ハードリンク・別の装置）は、読まずに数え、照合を「止めた」にする
+  （ハードリンクの数が 1、その対象を含む許した根と同じ装置）を確かめ、O_NOFOLLOW で開いて、開いたものが確かめたもの（装置・
+  inode）と同じことを確かめる。別名の疑い（ハードリンク・別の装置）は、読まずに数え、照合を「止めた」にする
+- 装置の基準は、対象自身ではなく、その対象を含む許した根の装置番号（承認の記録 study3_capacity.json の pre_open_checks）。
+  走査の前に、対象の装置が許した根と同じことを確かめ、読めない・違うなら何も読まずに止める
 - 通常のファイルでも symlink でもないもの、読めないものは、読まずに数え、照合を「止めた」にする（除外を判断できない）
 - 出すのは、一致したファイルの道と数だけ（中身を出さない。grep -I と同じく、NUL を含むファイルは読まない扱いで数える）
 - 既知の出現（道・数・理由）と照らし、未知があれば「未知あり」。どちらでも、範囲・対象・除外・数・未知の有無を記録に書く
@@ -47,6 +49,12 @@ def _real(path: Path) -> Path:
     return Path(os.path.realpath(path))
 
 
+def _root_of(target: Path, roots: list[Path]) -> Path | None:
+    """対象を含む許した根のうち、いちばん深いもの（なければ None）。"""
+    inside = [r for r in roots if target == r or r in target.parents]
+    return max(inside, key=lambda r: len(r.parts)) if inside else None
+
+
 def scan(first: int, last: int, targets: list[Path], exclude_roots: list[Path], known: list[dict],
          allowed_roots: list[Path] | None = None) -> dict:
     """対象を照合し、記録（公開してよい欄だけ）を返す。対象の道は呼んだ側の綴りのまま、絶対の道で書く。
@@ -75,9 +83,17 @@ def scan(first: int, last: int, targets: list[Path], exclude_roots: list[Path], 
         elif not target.exists():
             stopped.append(f"対象がない：{target}")
         else:
-            valid.append(target)
-    for target in ([] if stopped else valid):
-        device = os.lstat(target).st_dev
+            root = _root_of(target, allowed)
+            try:
+                device = os.lstat(root).st_dev
+                same = os.lstat(target).st_dev == device
+            except (OSError, TypeError):
+                device, same = None, False
+            if not same:
+                stopped.append(f"対象の装置が、対象を含む許した根の装置と同じと確かめられない：{target}")
+            else:
+                valid.append((target, device))
+    for target, device in ([] if stopped else valid):
         walker = [(str(target.parent), [], [target.name])] if target.is_file() else \
             os.walk(target, followlinks=False, onerror=lambda e: stopped.append(f"一覧を読めない：{e.filename}"))
         for root, dirs, files in walker:

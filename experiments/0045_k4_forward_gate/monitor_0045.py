@@ -27,6 +27,12 @@ external.json に書く。上限（固定の設計の resource_limits：段ご�
 （バイトの SHA-256 だけ）、study3.py の stdout と stderr（決めた区分に機械的に分けるだけで、中身を記録・表示しない）。
 seed を選ばず、道具の引数と出力に手を加えない。
 
+【capacity2 の起動側（launch）】容量の試験に限る一回限りの変更（#233 の受理版 v0.3 §7）。capacity2 の本実行は、
+commands 2・dry run（run --no-execute）・3b の後に launch で起動する。launch は、札を取る前の確かめの後に、正本に一度きりの
+起動の札（study3.LAUNCH_REF。作成だけを許す形）を作り、今回作ったと確かめられたときだけ、同じプロセスの中で run を一度呼ぶ。
+run は札の元の値（記録しない）を子の study3.py にだけ環境で渡し、study3.py が札と照らす。run を直接に起動した capacity2 の
+本実行は拒む。札を取った後は、どの終わり方でも再挑戦しない。dry run は札を読み書きしない。
+
 【外部の受理（accept）】走らせた後に、決めた規則（RULES・ACCEPT_CHECKS）だけで分類（OUTCOME_CLASSES）と C1〜C8・上限・監督の
 真偽を機械的に決め、外部の受理の記録（study3.EXTERNAL_KEYS の欄だけ）と、main に置く記録（records_for_main）を --dest に書く。
 monitor の stdout・stderr は空かどうかだけを見る（中身を読まない）。封印は道具と同じ方法（gate.Sealed.digest）で計算し直し、
@@ -43,6 +49,7 @@ import math
 import os
 import platform
 import resource
+import secrets
 import shutil
 import signal
 import subprocess
@@ -56,13 +63,18 @@ EXP = "experiments/0045_k4_forward_gate"
 TOOL = f"{EXP}/study3.py"
 FIXED = f"{EXP}/fixed_before_gate.json"
 MONITOR_REL = f"{EXP}/monitor_0045.py"
-STEPS = ("capacity", "smoke", "main", "analysis")
-WALL_KEY = {"capacity": "capacity_test", "smoke": "smoke", "main": "main_measurement", "analysis": "analysis"}
+STEPS = ("capacity", "capacity2", "smoke", "main", "analysis")
+WALL_KEY = {"capacity": "capacity_test", "capacity2": "capacity_test", "smoke": "smoke", "main": "main_measurement",
+            "analysis": "analysis"}
+LAUNCH_STEPS = ("capacity2",)              # 本実行は launch（起動側）を通してだけ起動する段（変更文書 §7）
 DISK_MARGIN = 500_000_000                  # 始める前に、記録の上限に加えて空いていなければならない分
 BOUNDARIES = (1, 2)                        # 封印の個体の記録の数：1 個体目・2 個体目が書かれた標本（測定の段だけ）
 STATUSES = ("completed", "invalid", "failed", "unconfirmed")
 V1_UNLIMITED = 1 << 62                     # v1 の上限はこれ以上なら上限なし（9223372036854771712 など）
 EXIT_CLEAN, EXIT_REFUSED, EXIT_NOT_CLEAN, EXIT_MONITOR_ERROR = 0, 2, 3, 4
+# launch の終了の値：札を取れなかった（既にある・変化なし・拒まれた）、札の成否か今回作ったことを確かめられない。どちらも monitor を
+# 起動せず、再挑戦しない（成否が分からないときは、起動したものとして扱う）
+EXIT_LAUNCH_NOT_TAKEN, EXIT_LAUNCH_UNKNOWN = 6, 7
 STOP_WAIT_SECONDS = 10.0                   # 止めた後に直接の子の終わりを待つ上限（越えたら未確定として記録し、待ち続けない）
 # VmRSS・VmHWM が欠けたプロセスの読み直しの限り：一つのプロセスに 200 回・1 ms ごと、一回の一覧に合わせて 0.5 秒まで。
 # 終わりかけのプロセス（mm を放した後、ゾンビになる前）の欠測を、消えたと確かめて解くため。解けなければ読めないとして止める
@@ -131,7 +143,8 @@ RECORDS_FOR_MAIN = {   # 分類 → main に置く記録（ないものは補わ
 REPORTABLE_EXTERNAL = ("started", "refused", "exit_code", "stopped_by_monitor", "stopped_processes",
                        "remaining_after_stop", "leftover_after_exit", "remaining_after_leftover_stop",
                        "max_session_processes", "mem_total_bytes", "mem_available_bytes_at_start",
-                       "disk_free_bytes_at_start", "cpu_count", "limits", "cgroup_effective_limit", "monitor_verdict")
+                       "disk_free_bytes_at_start", "cpu_count", "limits", "cgroup_effective_limit", "monitor_verdict",
+                       "launch")
 
 
 def now() -> str:
@@ -666,7 +679,18 @@ def tool_command(repo: Path, step: str, out: Path, inp: Path | None, execute: bo
     return command
 
 
-def run(argv: list[str] | None = None) -> int:
+class Ticket:
+    """launch が今回作った正本の起動の札（ref・commit）と、その札の token の元の値。プロセスの中だけで渡す（記録しない）。"""
+
+    __slots__ = ("commit", "ref", "token")
+
+    def __init__(self, ref: str, commit: str, token: str) -> None:
+        self.ref, self.commit, self.token = ref, commit, token
+
+
+def run(argv: list[str] | None = None, *, ticket: Ticket | None = None, tool=None, git=None) -> int:
+    """計測と監督。capacity2 の本実行（--no-execute なし）は、launch が今回作った札（ticket）があるときだけ走る。ticket は
+    コマンドの口からは渡せない（直接の起動を拒む）。tool・git は契約テストのためだけ。"""
     parser = argparse.ArgumentParser(description="0045 ③ の外部の計測と監督（一つの版）")
     parser.add_argument("--repo", type=Path, required=True, help="正本の main の専用の clone")
     parser.add_argument("--step", choices=STEPS, required=True)
@@ -681,6 +705,13 @@ def run(argv: list[str] | None = None) -> int:
         return EXIT_REFUSED
     if (args.input is not None) != (args.step == "analysis"):
         print("--input は解析の段にだけ、必ず付ける", file=sys.stderr)
+        return EXIT_REFUSED
+    real_launch = args.step in LAUNCH_STEPS and not args.no_execute
+    if real_launch and ticket is None:
+        print("capacity2 の本実行は、起動側（monitor_0045.py launch）を通してだけ起動する", file=sys.stderr)
+        return EXIT_REFUSED
+    if ticket is not None and not real_launch:
+        print("起動の札は capacity2 の本実行にだけ使う（dry run は札を読み書きしない）", file=sys.stderr)
         return EXIT_REFUSED
     repo, out, record = args.repo.resolve(), args.out.resolve(), args.record.resolve()
     inp = None if args.input is None else args.input.resolve()
@@ -699,7 +730,24 @@ def run(argv: list[str] | None = None) -> int:
         "command": command, "disk_scope": [str(p) for p in scopes], "python": platform.python_version(),
         "kernel": platform.release(), "cpu_count": os.cpu_count(), "limits": limits, "cgroup": cgroup,
         "cgroup_effective_limit": cgroup.get("effective_limit"), "oom_kills_before": oom_kills(cgroup),
+        "launch": None,
     }
+    env = None
+    if real_launch:                       # 札が正本の先端のまま、今回作った commit であることを、起動の前にもう一度確かめる
+        S3 = tool or _load_tool(repo)
+        git = git or S3.Git(repo)
+        try:
+            tip = S3.G._remote_tip(git, S3.LAUNCH_REF)
+        except BaseException:             # noqa: BLE001 — 確かめられない：起動しない
+            tip = None
+        verified = ticket.ref == S3.LAUNCH_REF and isinstance(tip, str) and tip == ticket.commit
+        result["launch"] = {"ref": ticket.ref, "commit": ticket.commit, "verified": verified,
+                            "token_sha256": hashlib.sha256(ticket.token.encode("ascii")).hexdigest()}
+        if not verified:
+            write_record(record, {**result, "started": False, "refused": "launch_ticket_unverified",
+                                  "monitor_verdict": {"clean": False, "problems": ["not_started"]}})
+            return EXIT_REFUSED
+        env = {**os.environ, S3.LAUNCH_TOKEN_ENV: ticket.token}
     try:
         mem = meminfo()
         result |= {"mem_total_bytes": mem.get("MemTotal"), "mem_available_bytes_at_start": mem.get("MemAvailable"),
@@ -712,7 +760,7 @@ def run(argv: list[str] | None = None) -> int:
                               "monitor_verdict": {"clean": False, "problems": ["not_started"]}})
         return EXIT_REFUSED
     try:
-        return _supervise(result, command, repo, out, record, scopes, limits, args.step)
+        return _supervise(result, command, repo, out, record, scopes, limits, args.step, env=env)
     except BaseException as exc:          # noqa: BLE001 — monitor 自体の異常：対象のセッションだけを止め、区分を残す
         sid, born = (result.get("session") or {}).get("sid"), (result.get("session") or {}).get("born")
         stop = stop_session(sid, born) if sid is not None else None
@@ -767,7 +815,7 @@ def _reap(pid: int, seconds: float):
 
 
 def _supervise(result: dict, command: list[str], repo: Path, out: Path, record: Path, scopes: list[Path],
-               limits: dict, step: str) -> int:
+               limits: dict, step: str, env: dict | None = None) -> int:
     started_at, t0 = now(), time.monotonic()
     peak_sum = peak_hwm = peak_count = samples = 0
     worker_first_rss, seen_names, stopped_reason = None, set(), None
@@ -780,7 +828,7 @@ def _supervise(result: dict, command: list[str], repo: Path, out: Path, record: 
     status = usage = None
     child_stopped = True
     with open(record / "tool_stdout.txt", "xb") as stdout, open(record / "tool_stderr.txt", "xb") as stderr:
-        proc = subprocess.Popen(command, cwd=repo, stdout=stdout, stderr=stderr, start_new_session=True)
+        proc = subprocess.Popen(command, cwd=repo, stdout=stdout, stderr=stderr, start_new_session=True, env=env)
         child_fd = _open_child(proc.pid)
         sid, born = proc.pid, start_time(proc.pid)
         result["session"] = {"sid": sid, "born": born}
@@ -900,6 +948,112 @@ def _supervise(result: dict, command: list[str], repo: Path, out: Path, record: 
     return EXIT_CLEAN if result["monitor_verdict"]["clean"] else EXIT_NOT_CLEAN
 
 
+# ---- capacity2 の起動側（launch。変更文書 §7） -----------------------------------------------------------------------
+
+def dry_run_problems(dry: Path, *, step: str, head: str, approval_sha256: str, monitor_sha256: str) -> list[str]:
+    """本実行の前の dry run（run --no-execute）の記録が、同じ段・同じ HEAD・同じ承認の記録・同じ monitor で、--execute なしに
+    起動して終了の値 0 で終わったものか（中身は決めた欄だけを見る）。"""
+    ext = _json_file(dry / "external.json")
+    if not isinstance(ext, dict):
+        return ["dry run の external.json がない"]
+    problems = []
+    command = ext.get("command") if isinstance(ext.get("command"), list) else None
+    if ext.get("step") != step or command is None or "--execute" in command or step not in command:
+        problems.append("dry run の段・命令（--execute なし）")
+    if ext.get("started") is not True or ext.get("exit_code") != 0:
+        problems.append("dry run が起動して終了の値 0 で終わっていない")
+    if ext.get("repo_head") != head or ext.get("approval_sha256") != approval_sha256 \
+            or ext.get("monitor_sha256") != monitor_sha256:
+        problems.append("dry run の HEAD・承認の記録・monitor が今と違う")
+    if ext.get("launch") is not None:
+        problems.append("dry run が起動の札に触れている")
+    return problems
+
+
+def launch(argv: list[str] | None = None, *, tool=None, git=None, cgroup: dict | None = None, run_monitor=None,
+           check=None) -> int:
+    """capacity2 の本実行の起動側。順序（変更文書 §7 の (a)）：
+
+    1. 札を取る前の確かめ：段・承認の記録の道・まだない --record・空の --out・dry run の記録（--dry-run-record）・起動の前の
+       資源の確かめ（preflight）。どれかに当たれば、札を取らずに止まる（一回性を消費しない。終了の値 2）
+    2. 正本に一度きりの起動の札（LAUNCH_REF）を、作成だけを許す形（push --force-with-lease=<ref>:）で作る。木は launch.json
+       （token_sha256 ＝ この呼び出しで作った値の SHA-256。元の値は記録しない）、親は今の HEAD
+    3. 今回作った（push が created で、正本の先端がこの commit）と確かめられたときだけ、同じプロセスの中で monitor を一度起動し、
+       札と元の値を渡す。monitor は元の値を子の study3.py にだけ環境で渡し、study3.py が札と照らす
+    札が既にある・変化なし・拒まれた（6）、成否が分からない・今回作ったと確かめられない（7）では、monitor を起動しない。札を取った
+    後は、どの終わり方でも再挑戦しない（起動したか分からないときは、起動したものとして扱う）。標準出力には何も出さない。
+    tool・git・cgroup・run_monitor・check（起動の前の資源の確かめ）は契約テストのためだけ（コマンドの口からは差し替えられない）。
+    """
+    parser = argparse.ArgumentParser(description="0045 ③ capacity2 の本実行の起動側（起動の札を今回作ったときだけ一度起動する）")
+    parser.add_argument("--repo", type=Path, required=True, help="正本の main の専用の clone")
+    parser.add_argument("--step", choices=STEPS, required=True)
+    parser.add_argument("--approval", required=True, help="承認の記録の道（リポジトリの中）")
+    parser.add_argument("--out", type=Path, required=True, help="study3.py の --out（作業木の外の、空の場所）")
+    parser.add_argument("--record", type=Path, required=True, help="この計測の記録の場所（まだない場所）")
+    parser.add_argument("--dry-run-record", type=Path, required=True, help="直前の dry run（run --no-execute）の記録の場所")
+    args = parser.parse_args(argv)
+
+    def refuse(reason: str) -> int:
+        print(f"起動しない（札を取っていない）：{reason}", file=sys.stderr)
+        return EXIT_REFUSED
+
+    if args.step not in LAUNCH_STEPS:
+        return refuse("launch は capacity2 の本実行だけ")
+    if args.approval != f"{EXP}/approvals/study3_{args.step}.json":
+        return refuse("承認の記録の道が段と合わない")
+    repo, out, record = args.repo.resolve(), args.out.resolve(), args.record.resolve()
+    if os.path.lexists(record):
+        return refuse("--record が既にある")
+    try:
+        if os.path.lexists(out) and (out.is_symlink() or not out.is_dir() or any(out.iterdir())):
+            return refuse("--out が空の場所でない")
+        S3 = tool or _load_tool(repo)
+        git = git or S3.Git(repo)
+        head = git.head()
+        approval_sha = sha256_bytes(repo / args.approval)
+        monitor_sha = sha256_bytes(Path(__file__).resolve())
+        problems = dry_run_problems(args.dry_run_record.resolve(), step=args.step, head=head,
+                                    approval_sha256=approval_sha, monitor_sha256=monitor_sha)
+        if approval_sha is None or monitor_sha is None:
+            problems.append("承認の記録か monitor を読めない")
+        if problems:
+            return refuse(problems[0])
+        limits = limits_of(json.loads((repo / FIXED).read_text(encoding="utf-8")), args.step)
+        refused = (check or preflight)(limits, out, record.parent, cgroup if cgroup is not None else effective_cgroup())
+        if refused:
+            return refuse(f"起動の前の確かめ：{refused}")
+        token = secrets.token_hex(32)
+        payload = {"experiment": S3.EXPERIMENT, "step": args.step, "prereg_sha256": S3.PREREG_SHA256,
+                   "amendment_sha256": S3.AMENDMENT_SHA256, "approval_sha256": approval_sha,
+                   "monitor_sha256": monitor_sha, "repo_head": head,
+                   "token_sha256": hashlib.sha256(token.encode("ascii")).hexdigest(), "created_at": now()}
+        commit = git.commit_files({"launch.json": S3.G._json_bytes(payload)}, head,
+                                  f"launch 0045 study3 {args.step} {S3.AMENDMENT_SHA256}")
+    except BaseException as exc:          # noqa: BLE001 — 札を取る前の予期しない例外：札を取らずに止まる
+        return refuse(f"予期しない例外 {type(exc).__name__}")
+    # ---- ここから札を取る。これより後は、どの終わり方でも再挑戦しない ----
+    try:
+        state = git.push_create(commit, S3.LAUNCH_REF)
+    except BaseException:                 # noqa: BLE001 — 打ち切り・通信の途絶・中断：成否不明
+        state = "unknown"
+    if state == "rejected":
+        print("起動しない：起動の札を作れなかった（既にある・変化なし・拒まれた）。再挑戦しない", file=sys.stderr)
+        return EXIT_LAUNCH_NOT_TAKEN
+    if state != "created":
+        print("起動しない：起動の札の作成の成否が分からない。起動したものとして扱い、再挑戦しない", file=sys.stderr)
+        return EXIT_LAUNCH_UNKNOWN
+    try:
+        tip = S3.G._remote_tip(git, S3.LAUNCH_REF)
+    except BaseException:                 # noqa: BLE001
+        tip = None
+    if tip != commit:
+        print("起動しない：起動の札を今回作ったと確かめられない。起動したものとして扱い、再挑戦しない", file=sys.stderr)
+        return EXIT_LAUNCH_UNKNOWN
+    run_argv = ["--repo", str(repo), "--step", args.step, "--approval", args.approval, "--out", str(out),
+                "--record", str(record)]
+    return (run_monitor or run)(run_argv, ticket=Ticket(S3.LAUNCH_REF, commit, token), tool=S3, git=git)
+
+
 # ---- 外部の受理（accept） -----------------------------------------------------------------------------------------
 
 def _load_tool(repo: Path):
@@ -1014,7 +1168,8 @@ def acceptance(*, repo: Path, step: str, record: Path, out: Path, inp: Path | No
         elif part.startswith("attempt") and attempt_n in local_raw:
             names_main.append(attempt_n)
     reportable = {k: ext.get(k) for k in REPORTABLE_EXTERNAL} if ext_ok else None
-    acc = {"prereg_sha256": digest, "step": step, "outcome_class": cls, "accepted": cls == "accepted_completed",
+    acc = {"prereg_sha256": digest, "amendment_sha256": S3.AMENDMENT_SHA256, "step": step, "outcome_class": cls,
+           "accepted": cls == "accepted_completed",
            "tool_exit_code": tool_exit, "tool_status": tool_status, "failure_category": failure, "checks": checks,
            "limits_within": limits_within, "supervision": supervision, "external": reportable,
            "external_json_sha256": sha256_bytes(ext_path) if ext_ok else None, "local_records": local_names,
@@ -1060,6 +1215,20 @@ def _accept_disk(repo: Path, record: Path, out: Path, inp: Path | None, monitor_
     return total is not None and total + logs + ACCEPT_RESERVE_BYTES <= limit
 
 
+def _launch_ok(S3, git, ext: dict, head: str) -> bool:
+    """起動の札（変更文書 §7）：記録した札が、正本のただ一枚の札と、その木の値と同じか。確かめられなければ偽。"""
+    try:
+        launch, tip = ext.get("launch"), S3.G._remote_tip(git, S3.LAUNCH_REF)
+        marker = S3._blob_json(git, tip, "launch.json") if isinstance(tip, str) else None
+        return isinstance(launch, dict) and launch.get("verified") is True and launch.get("ref") == S3.LAUNCH_REF \
+            and launch.get("commit") == tip and isinstance(marker, dict) and set(marker) == S3.LAUNCH_KEYS \
+            and marker["token_sha256"] == launch.get("token_sha256") and marker["repo_head"] == head \
+            and marker["step"] == "capacity2" and marker["approval_sha256"] == ext.get("approval_sha256") \
+            and marker["amendment_sha256"] == S3.AMENDMENT_SHA256 and S3._parents(git, tip) == [head]
+    except Exception:                     # noqa: BLE001 — 確かめられない：受理しない
+        return False
+
+
 def _completed_checks(S3, git, repo, step, digest, ext, record, out, inp, attempt, claim_raw, local_names, tip, tree,
                       supervision, sealed_matches, accept_disk: bool) -> tuple[dict, dict]:
     """完了のときの C1〜C8 と上限の真偽（ACCEPT_CHECKS・LIMIT_RULES）。確かめられないものは偽。"""
@@ -1083,6 +1252,7 @@ def _completed_checks(S3, git, repo, step, digest, ext, record, out, inp, attemp
             ext.get("monitor_sha256") == approval["monitor_sha256"] and \
             isinstance(ext.get("command"), list) and ext["command"][1:] == want_cmd[1:] and \
             Path(ext["command"][0]).name.startswith("python")
+        c["C3"] = c["C3"] and (_launch_ok(S3, git, ext, head) if step in LAUNCH_STEPS else ext.get("launch") is None)
     except (TypeError, ValueError, KeyError, AttributeError, G.AttemptRefused):
         claim, approval, head, c["C3"] = None, None, None, False
     try:
@@ -1159,6 +1329,8 @@ def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["accept"]:
         return accept(argv[1:])
+    if argv[:1] == ["launch"]:
+        return launch(argv[1:])
     return run(argv)
 
 

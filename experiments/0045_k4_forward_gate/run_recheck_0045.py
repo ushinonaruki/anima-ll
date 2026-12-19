@@ -764,7 +764,8 @@ def acceptance(*, repo: Path, record: Path, out: Path, main_in: Path, analysis_i
         elif part.startswith("attempt") and attempt_n in local_raw:
             names_main.append(attempt_n)
     reportable = {k: ext.get(k) for k in MON.REPORTABLE_EXTERNAL} if ext_ok else None
-    acc = {"prereg_sha256": digest, "step": STEP, "outcome_class": cls, "accepted": cls == "accepted_completed",
+    acc = {"prereg_sha256": digest, "amendment_sha256": S3.AMENDMENT_SHA256, "step": STEP, "outcome_class": cls,
+           "accepted": cls == "accepted_completed",
            "tool_exit_code": tool_exit, "tool_status": tool_status, "failure_category": failure, "checks": checks,
            "limits_within": limits_within, "supervision": supervision, "external": reportable,
            "external_json_sha256": MON.sha256_bytes(ext_path) if ext_ok else None, "local_records": local_names,

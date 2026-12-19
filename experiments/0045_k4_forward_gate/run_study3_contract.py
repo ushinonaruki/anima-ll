@@ -32,14 +32,25 @@ AS2b 9101〜9106、0039 32301〜32399、0040 33301〜33399、0041 34301〜34399�
 - 組②の範囲の照合：正本の全 branch の先端で、39301〜39399 の数が出るのは KNOWN_PATHS だけ（必要だが十分でない）
 - 組②は、集める名前が既定の EXPECTED_COUNT 件とちょうど同じ。組①は、集めた名前が空でなく重複がない
 - 外に出すのは、テストの名前と結末、その数、完全性の区分、札と結果の commit だけ。値・例外の本文・時間を出さない
+
+pytest の一時の場所（容量の試験に限る変更 #233 v0.3 §8）
+- 子の pytest（集めると走らせる）の一時の場所は、親の TMPDIR に置いた、回ごとの新しい空の専用の場所（0700、自分の所有、
+  --out と同じ装置、既定の候補 /tmp・/var/tmp・/usr/tmp そのものでも、その中の pytest-of-<利用者> の中でもなく、作業木と --out の
+  外）に限る。決めた環境の子で tempfile.gettempdir() がその場所と同じこと（既定の候補へ黙って戻らないこと）を、集める前に確かめる
+- 既定の候補の pytest-of-<利用者> の名前の一覧を、集める前・集めた後・走らせた後に比べ、変わっていれば、集める前・集めた後なら
+  走らせず、走らせた後なら結果を完全でないとする（古い番号の場所の自動の片づけで、保全物を消さないため）
+- この口の git の命令には、study3.Git と同じく自動の gc・保守・fsmonitor を止める指定を付ける
 """
 
 import argparse
 import datetime
+import getpass
 import hashlib
 import importlib.util
 import json
 import os
+import stat
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -137,6 +148,53 @@ def evaluate_run(collected: list[str] | None, run: dict, expected: frozenset[str
 
 
 EXIT_ALL_PASSED, EXIT_NOT_ALL_PASSED, EXIT_REFUSED, EXIT_INCOMPLETE, EXIT_UNCONFIRMED = 0, 1, 2, 3, 4
+DEFAULT_TEMP_ROOTS = ("/tmp", "/var/tmp", "/usr/tmp")       # CPython の tempfile が TMPDIR の後に試す既定の候補
+
+
+def default_pytest_areas(roots: tuple[str, ...] = DEFAULT_TEMP_ROOTS) -> dict[str, list[str] | None]:
+    """既定の候補の pytest-of-<利用者> の名前の一覧（中身は読まない）。ないものは None。読めなければ例外（呼ぶ側が止める）。"""
+    user = getpass.getuser()
+    areas = {}
+    for base in roots:
+        path = Path(base) / f"pytest-of-{user}"
+        areas[str(path)] = sorted(os.listdir(path)) if os.path.lexists(path) else None
+    return areas
+
+
+def temp_isolation_problems(out: Path, root: Path, roots: tuple[str, ...] = DEFAULT_TEMP_ROOTS) -> list[str]:
+    """子の pytest の一時の場所が、親の TMPDIR に置いた回ごとの専用の場所に限られるか（§8）。合わない点の名前を返す。
+    roots は既定の候補（契約テストのためだけに差し替える）。"""
+    raw = os.environ.get("TMPDIR")
+    if not raw or not os.path.isabs(raw):
+        return ["TMPDIR が絶対の道で置かれていない"]
+    tmp = Path(raw)
+    problems = []
+    try:
+        st = os.lstat(tmp)
+        parent_dev = os.lstat(out.parent).st_dev
+    except OSError:
+        return ["TMPDIR か --out の親を確かめられない"]
+    if os.path.realpath(tmp) != str(tmp) or not stat.S_ISDIR(st.st_mode):
+        problems.append("TMPDIR が実のディレクトリでない（symlink を含む）")
+    elif os.listdir(tmp):
+        problems.append("TMPDIR が空でない（回ごとの新しい場所にする）")
+    if stat.S_IMODE(st.st_mode) != 0o700 or st.st_uid != os.getuid():
+        problems.append("TMPDIR が 0700 で自分の所有でない")
+    if st.st_dev != parent_dev:
+        problems.append("TMPDIR が --out と同じ装置にない")
+    bases = [Path(b) for b in roots]
+    if tmp in bases or any(p.parent in bases and p.name.startswith("pytest-of-") for p in (tmp, *tmp.parents)):
+        problems.append("TMPDIR が既定の候補そのものか、その中の pytest-of- の中")
+    if tmp == root or root in tmp.parents or tmp == out or out in tmp.parents:
+        problems.append("TMPDIR が作業木か --out の中")
+    probe = [sys.executable, "-I", "-c", "import sys, tempfile; sys.stdout.write(tempfile.gettempdir())"]
+    try:
+        got = subprocess.run(probe, env=R.child_env({}), capture_output=True, timeout=60, check=False).stdout.decode()
+    except (OSError, subprocess.SubprocessError):
+        got = None
+    if got != str(tmp):
+        problems.append("決めた環境の子の実効の一時の場所が TMPDIR と同じでない（既定の候補に戻る）")
+    return problems
 SUITE_FILES = S3.CONTRACT_SUITE
 
 
@@ -225,7 +283,7 @@ def _write_local(out: Path, items: dict) -> bool:
 
 
 def main(argv: list[str] | None = None, *, git=None, canonical=None, seed_scan=None, runner=None,
-         collector=None) -> int:
+         collector=None, temp_check=None, default_areas=None) -> int:
     """終了の値：0 ＝ 完全で全件 passed、1 ＝ 完全だが passed でない結末がある、2 ＝ 走らせない（札の前・札が既にある）、
     3 ＝ 完全でない・予期しない例外（結果は札に書いた）、4 ＝ 未確定（札・結果・手元の記録を確かめられない。成功にしない）。
 
@@ -241,8 +299,13 @@ def main(argv: list[str] | None = None, *, git=None, canonical=None, seed_scan=N
     files = KIND_FILES[kind]
     env_extra = {ENV_NAME: ENV_VALUE} if kind == "study3_seeds" else {}
     try:
-        git = git or G.Git(ROOT)
+        git = git or S3.Git(ROOT)
         head, root, out = _preflight(args, git, canonical)
+        found = (temp_check or temp_isolation_problems)(out, root)
+        if found:
+            raise G.AttemptRefused(f"子の pytest の一時の場所：{found[0]}")
+        areas = default_areas or default_pytest_areas
+        areas_before = areas()
         if kind == "study3_seeds":
             unknown = [(p, n) for p, n in (seed_scan or G.scan_seed_mentions)(git, *CONTRACT_RANGE) if p not in KNOWN_PATHS]
             if unknown:
@@ -256,6 +319,8 @@ def main(argv: list[str] | None = None, *, git=None, canonical=None, seed_scan=N
         sealed.mkdir(parents=True, exist_ok=False)
         os.chmod(sealed, 0o700)
         collected = (collector or R.collect_names)(root, files, env_extra, sealed)   # 名前だけ（走らせない）
+        if areas() != areas_before:
+            raise G.AttemptRefused("集める子の後に、既定の pytest の一時の場所が変わった")
         if not collected or len(collected) != len(set(collected)):
             raise G.AttemptRefused("走らせる前に、集めるテストの名前を得られなかった")
         if kind == "study3_seeds" and (len(collected) != EXPECTED_COUNT or set(collected) != EXPECTED_NAMES):
@@ -289,6 +354,9 @@ def main(argv: list[str] | None = None, *, git=None, canonical=None, seed_scan=N
     try:
         run = (runner or R.run_isolated_pytest)(root, files, env_extra, sealed)
         verdict = evaluate_run(collected, run, expected)
+        if areas() != areas_before:
+            verdict = {**verdict, "complete": False, "all_passed": False,
+                       "problems": [*verdict["problems"], "走らせた子の後に、既定の pytest の一時の場所が変わった"]}
         unchanged = identity(root) == before
     except BaseException as exc:          # noqa: BLE001 — 走らせた後の予期しない例外。区分だけを書く
         verdict = failure_verdict(f"予期しない例外 {type(exc).__name__}")

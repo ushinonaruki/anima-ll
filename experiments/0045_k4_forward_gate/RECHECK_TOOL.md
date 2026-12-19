@@ -143,7 +143,8 @@ python3 -I experiments/0045_k4_forward_gate/run_recheck_0045.py --publish --inpu
   には、monitor の SHA-256 に加えて、この口の SHA-256（`runner_sha256`）を書く
 - `accept`：分類（`MON.OUTCOME_CLASSES`）・C1〜C8（`MON.ACCEPT_CHECKS`）・上限（`MON.LIMIT_RULES`）・監督の真偽・main に置く記録
   （`MON.RECORDS_FOR_MAIN`・`MON._main_files`）の規則は monitor と同じで、新しい受理の工程はない。外部の受理の記録の欄は
-  `study3.EXTERNAL_KEYS`。上限は、走らせた時の HEAD の固定の設計（SHA-256 が承認の記録の照合のファイルと同じもの）から読む。
+  `study3.EXTERNAL_KEYS`（容量の試験に限る変更 #233 v0.3 の後は、来歴として変更文書の SHA-256 `amendment_sha256` を含む。
+  `checked_files` も `study3.CHECKED_FILES` を通して変更文書を含む。`STUDY3_TOOL.md` §11）。上限は、走らせた時の HEAD の固定の設計（SHA-256 が承認の記録の照合のファイルと同じもの）から読む。
   検算のものにしたのは、次の C の中身：
   - C3：命令と道具（承認の記録の `recheck_files` の口の SHA-256 と、external.json の `runner_sha256`）と、監督した時の設定
     （`step`、`fixed_sha256` が承認した固定の設計、`limits` が承認した固定の設計の上限、`disk_scope` が実の命令の範囲、二つの

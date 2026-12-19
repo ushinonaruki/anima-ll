@@ -66,8 +66,9 @@ ROLES = {"cue": "s2", "source1": "s3", "source2": "s1"}     # 手で置いた役
 
 def test_the_six_checked_files_have_the_fixed_hashes() -> None:
     assert G.check_files(ROOT, S3.CHECKED_FILES)["preregistration"] == S3.PREREG_SHA256
-    assert {n: d for n, (_r, d) in S3.CHECKED_FILES.items() if n != "preregistration"} == \
+    assert {n: d for n, (_r, d) in S3.CHECKED_FILES.items() if n not in ("preregistration", "capacity_amendment")} == \
         {n: d for n, (_r, d) in G.CHECKED_FILES.items()}
+    assert S3.CHECKED_FILES["capacity_amendment"] == (S3.AMENDMENT_REL, S3.AMENDMENT_SHA256)    # #233 の受理版 v0.3
     assert PREREG["binding"]["checked_files"] == {k: {"path": r, "sha256": d} for k, (r, d) in G.CHECKED_FILES.items()
                                                  if k != "declaration_0038"} | {
         "declaration_0038": {"path": G.CHECKED_FILES["declaration_0038"][0],
@@ -519,7 +520,12 @@ def _git(repo: Path, *args, check=True):
 GO = "https://github.com/ushinonaruki/anima-ll/pull/999#pullrequestreview-123"
 SEED_GO = "https://github.com/ushinonaruki/anima-ll/pull/999#pullrequestreview-456"
 ACCEPT = "https://github.com/ushinonaruki/anima-ll/pull/999#pullrequestreview-789"
-LABELS = {"main": [1, 2], "smoke": [3, 4], "capacity": [5, 6], "analysis": [1, 2]}
+LABELS = {"main": [1, 2], "smoke": [3, 4], "capacity": [5, 6], "analysis": [1, 2],
+          "capacity2": [253, 260]}          # make_test_fixed の範囲の上端の最大 252 の次の 8 個（変更文書 §4 の規則。手で作った番号）
+EXCEPTION = {"amendment_sha256": S3.AMENDMENT_SHA256, "old_approval_sha256": S3.OLD_APPROVAL_SHA256,
+             "old_external_sha256": S3.OLD_EXTERNAL_SHA256,
+             "decision": "https://github.com/ushinonaruki/obsidian-vault/commit/" + "a" * 40,
+             "amendment_acceptance": ACCEPT, "disk_estimate": "テストの版"}
 SUITE_NAMES = ["tests.integration.test_x::test_a", "tests.integration.test_x::test_b"]
 
 
@@ -603,6 +609,8 @@ def _approval(repo, step: str, **override) -> dict:
             "seeds": [first, last], "contract_tests": _contract_tests(repo),
             "prior_acceptance": {p: {"review": ACCEPT, "external_sha256": repo["accepted"].get(p, "0" * 64)}
                                  for p in S3.PRIOR[step]}}
+    if step == "capacity2":
+        data["capacity_exception"] = dict(EXCEPTION)
     if step in S3.MEASURE_STEPS:
         data["seed_recheck"] = {"use": step, "range": [first, last], "result": "no_overlap",
                                 "checked_at_commit": repo["measurement"], "known_non_seed_mentions": [],
@@ -661,6 +669,8 @@ def _ctx(work: Path, tools=None, *, measure=None, local: Path | None = None, **k
     kw.setdefault("children_peak", lambda: 0)
     kw.setdefault("seed_scan", lambda git, a, b: [])
     kw.setdefault("gate_pass", lambda git, prereg: [])
+    kw.setdefault("old_capacity", lambda git, attempts_dir: [])        # 旧容量の状態の照合（§5）は専用のテストで確かめる
+    kw.setdefault("launch_check", lambda git, head, approval_sha, digest, token: [])     # 起動の札（§7）も同じ
     tools = tools or fake_tools()
     return S3.Context(git=S3.Git(work), root=work, attempts_dir=local or work.parent / "local_attempts",
                       canonical=lambda git: None, load_tools=lambda root: tools,
@@ -670,6 +680,25 @@ def _ctx(work: Path, tools=None, *, measure=None, local: Path | None = None, **k
 def _run(repo, step, out=None, fixed=None, **ctx_kw):
     ctx = _ctx(repo["work"], local=repo["local"], **ctx_kw)
     return S3.run_step(step, DECL, fixed or make_test_fixed(), S3.PREREG_SHA256, repo["tmp"] / (out or step), ctx)
+
+
+LAUNCH_TOKEN = "ab" * 32                  # 手で置いた起動の札の token の元の値（テストの版）
+
+
+def _launch_marker(repo, head: str, approval_sha: str, monitor_sha: str) -> dict:
+    """capacity2 の起動の札を、作業木に触れずに fixture の正本に一度だけ置き、external.json の launch の欄を返す。"""
+    git = S3.Git(repo["work"])
+    tip = S3.G._remote_tip(git, S3.LAUNCH_REF)
+    if tip is None:
+        payload = {"experiment": S3.EXPERIMENT, "step": "capacity2", "prereg_sha256": S3.PREREG_SHA256,
+                   "amendment_sha256": S3.AMENDMENT_SHA256, "approval_sha256": approval_sha,
+                   "monitor_sha256": monitor_sha, "repo_head": head,
+                   "token_sha256": hashlib.sha256(LAUNCH_TOKEN.encode("ascii")).hexdigest(),
+                   "created_at": "2026-01-01T00:00:00+00:00"}
+        tip = git.commit_files({"launch.json": S3.G._json_bytes(payload)}, head, "launch (test)")
+        assert git.push_create(tip, S3.LAUNCH_REF) == "created"
+    marker = S3._blob_json(git, tip, "launch.json")
+    return {"ref": S3.LAUNCH_REF, "commit": tip, "verified": True, "token_sha256": marker["token_sha256"]}
 
 
 def _external(repo, step: str, out: Path, record: Path, inp: Path | None, **change) -> dict:
@@ -701,6 +730,8 @@ def _external(repo, step: str, out: Path, record: Path, inp: Path | None, **chan
            "cgroup_after_readable": True, "session": {"sid": 1, "born": 1}, "mem_total_bytes": 8 * 10 ** 9,
            "mem_available_bytes_at_start": 7 * 10 ** 9, "disk_free_bytes_at_start": 2 * 10 ** 9, "cpu_count": 2,
            "limits": limits, "cgroup_effective_limit": None}
+    if step in MON.LAUNCH_STEPS:
+        ext["launch"] = _launch_marker(repo, claim["head"], ext["approval_sha256"], ext["monitor_sha256"])
     ext.update(change)
     ext["monitor_verdict"] = MON.monitor_verdict(ext, limits)
     return ext
@@ -754,8 +785,9 @@ def _through(repo, last: str, **kw) -> dict:
 def test_the_four_steps_run_in_order_and_publish_only_their_allowed_outputs(repo) -> None:
     out = _through(repo, "analysis")
     d = S3.PREREG_SHA256
-    cap = out["capacity"].public
-    assert set(cap) == {"prereg_sha256", "step", "status", *S3.RESOURCE_KEYS} and cap["status"] == "completed"
+    for step in S3.CAPACITY_STEPS:
+        cap = out[step].public
+        assert set(cap) == {"prereg_sha256", "step", "status", *S3.RESOURCE_KEYS} and cap["status"] == "completed"
     ok = {c: "ok" for c in S3.CHECK_IDS}
     assert out["smoke"].public == {"prereg_sha256": d, "step": "smoke", "status": "completed", "checks": ok}
     assert out["main"].public == {"prereg_sha256": d, "step": "main", "status": "completed", "checks": ok}
@@ -841,7 +873,7 @@ def test_publication_is_refused_without_the_external_acceptance(repo) -> None:
 
 
 def test_an_invalid_smoke_names_only_the_failed_checks_and_stops_the_main(repo) -> None:
-    _through(repo, "capacity")
+    _through(repo, "capacity2")
     _commit_approval(repo, "smoke", _approval(repo, "smoke"))
     outcome = _run(repo, "smoke", tools=fake_tools({"OP8": {3}}))
     assert outcome.status == "invalid" and outcome.exit_code == S3.EXIT_INVALID
@@ -1033,9 +1065,10 @@ def test_capacity_is_refused_before_any_claim_when_records_do_not_match(repo, pr
 
 
 def test_the_approval_needs_the_prior_acceptance_of_the_external_record(repo) -> None:
-    _through(repo, "capacity")
-    for broken in ({}, {"capacity": {"review": ACCEPT, "external_sha256": "0" * 64}},
-                   {"capacity": {"review": "https://github.com/x", "external_sha256": repo["accepted"]["capacity"]}}):
+    _through(repo, "capacity2")
+    for broken in ({}, {"capacity2": {"review": ACCEPT, "external_sha256": "0" * 64}},
+                   {"capacity2": {"review": "https://github.com/x", "external_sha256": repo["accepted"]["capacity2"]}},
+                   {"capacity": {"review": ACCEPT, "external_sha256": repo["accepted"]["capacity"]}}):
         _commit_approval(repo, "smoke", _approval(repo, "smoke", prior_acceptance=broken))
         with pytest.raises(S3.AttemptRefused):
             _run(repo, "smoke")
@@ -1044,9 +1077,9 @@ def test_the_approval_needs_the_prior_acceptance_of_the_external_record(repo) ->
 
 
 def test_a_prior_step_without_its_external_acceptance_on_main_blocks_the_next_step(repo) -> None:
-    _commit_approval(repo, "capacity", _approval(repo, "capacity"))
-    assert _run(repo, "capacity").status == "completed"
-    _accept(repo, "capacity", commit=False)
+    _commit_approval(repo, "capacity2", _approval(repo, "capacity2"))
+    assert _run(repo, "capacity2").status == "completed"
+    _accept(repo, "capacity2", commit=False)
     _commit_approval(repo, "smoke", _approval(repo, "smoke"))
     with pytest.raises(S3.AttemptRefused):
         _run(repo, "smoke")
@@ -2136,7 +2169,8 @@ def _rc_kw(repo, runner=None, collector=None, git=None, names=None) -> dict:
     return {"git": git or G.Git(repo["work"]), "canonical": lambda g: None, "seed_scan": lambda g, a, b: [],
             "runner": runner or (lambda root, paths, env, sealed: {"returncode": 0, "junit_problem": None,
                                                                    "results": [[n, "passed"] for n in names]}),
-            "collector": collector or (lambda root, paths, env, sealed: list(names))}
+            "collector": collector or (lambda root, paths, env, sealed: list(names)),
+            "temp_check": lambda out, root: [], "default_areas": dict}    # 一時の場所の確かめは専用のテストで
 
 
 def _rc_args(repo, out: Path, go: str = RUN_GO, *extra: str) -> list[str]:
