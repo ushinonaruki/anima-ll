@@ -3,7 +3,8 @@
 - **位置づけ**：#233 で受理した変更文書 `study3_capacity_amendment.md` v0.3（SHA-256
   `25c87751d5cae330797d2b0cf9816ddc53fe5cb80c3d158efd371ebe7b0a786e`）の §4〜§8 を、道具に入れる実装。ChatGPT さんの承認
   （2026-12-19 23:58。vault の 議論履歴、956eb02）と、初回審査 [#6424642994](https://github.com/ushinonaruki/anima-ll/pull/234#pullrequestreview-6424642994)
-  の修正の依頼（vault 3435c3b）の範囲：同じ PR での A〜E の修正、テストの作成、静的確認、実行計画の更新と再提出
+  （vault 3435c3b）・第 2 回審査 [#6424825220](https://github.com/ushinonaruki/anima-ll/pull/234#pullrequestreview-6424825220)
+  （vault 4d101bf）の修正の依頼の範囲：同じ PR での修正、テストの作成、静的確認、実行計画の更新と再提出
 - **この PR でしていないこと**：テストを集めることも走らせることもしていない（pytest の collect・実行は未承認）。脳・seed を動かして
   いない。実物の固定の設計から `capacity2` の組を計算していない（テストは手で作った固定の設計の値だけを使い、実物の予約が算出の関数に
   届けばテストが失敗する守りを置いた）。開発テスト用の場所の作成・削除、予約・OP14 の照合、承認の記録・測定の commit・OP1・
@@ -23,13 +24,13 @@
 | §4 seed の規則 | `capacity2_seeds`（M＋1〜M＋8、重なり・読めない avoided は `ValueError`）、`avoided_ranges`、`reserved_ranges` に `capacity2` | `study3.py` |
 | §5 旧段の拒否と R2 | 実運用の入口での恒久の拒否（`RETIRED_STEPS`）。`old_capacity_problems` を capacity2・smoke・本番の札の前に | `study3.py`（`main`・`prepare`）、`monitor_0045.py`（`run`・`launch`・`accept`） |
 | §6 SHA の結び付け | `CHECKED_FILES` に変更文書。`capacity_exception` を確定の値（`DECISION_URL`・`AMENDMENT_ACCEPTANCE_URL`・`DISK_ESTIMATE`）と照らす。受理の記録の `amendment_sha256` | `study3.py`、`monitor_0045.py`、`run_recheck_0045.py` |
-| §7 (a) 起動の順 | `launch`：札の前の確かめ（commands 2・dry run・3b・P4・資源）→ 試みの印 → 作成だけの札 → 今回作ったときだけ monitor を一度 | `monitor_0045.py`（`launch`・`dry_run_problems`・`launch_path_problems`・`run_dir_problems`） |
-| §7 (b) 迂回の防止 | 共通の照合 `launch_marker_problems`（道具・監督の前・受理の C3）。一度だけ使える `Ticket`。コマンドの口からの直接の本実行を拒否 | `study3.py`、`monitor_0045.py`（`run`・`Ticket`・`_launch_ok`） |
-| §7 (c) 札の前後 | 札の前の拒否 2。札を取れない 6、成否不明 7、札の後の monitor の拒否 8、同じ clone の二度目 9 | `monitor_0045.py` |
+| §7 (a) 起動の順 | `precheck`（commands 2 の記録）→ dry run（直後に SHA-256 を保存）→ `launch`：札の前の確かめ（3b の再照合・P4・両記録・資源）→ 試みの印 → 作成だけの札 → 今回作ったときだけ monitor を一度 | `monitor_0045.py`（`precheck`・`launch`・`precheck_problems`・`dry_run_problems`・`launch_path_problems`・`run_dir_problems`） |
+| §7 (b) 迂回の防止 | 共通の照合 `launch_marker_problems`（全桁の commit・全欄の形・札のバイト。道具・監督の前・受理の C3）。一度だけ使える `Ticket`（札のバイトを含む）。コマンドの口からの直接の本実行を拒否 | `study3.py`（`launch_marker_problems`・`marker_field_problems`・`p4_problems`）、`monitor_0045.py`（`run`・`Ticket`・`_launch_ok`） |
+| §7 (c) 札の前後 | 2 札の前の拒否（未消費）、6 取れない（勝った側に影響しない）、7 成否不明（案Ⅰ）、8 monitor は起動済み・子の study3.py の前に拒否（消費済み）、9 同じ clone の再試行の拒否 | `monitor_0045.py` |
 | §7 (d) dry run の分離 | dry run は札を読み書きしない。札を dry run に渡すと拒否 | `monitor_0045.py`（`run`） |
 | §8 seed の照合 | 対象を含むいちばん深い許した根の `st_dev` を基準に | `seed_recheck_0045.py` |
 | §8 git の保守 | `study3.Git` が命令ごとに止める指定を付ける。最初の fetch の前に実効の値を確かめ（終了の値も）、札に記録 | `study3.py`（`Git`・`git_config_of`・`prepare`）、`run_recheck_0045.py`、`run_study3_contract.py`、`monitor_0045.py`（`launch`） |
-| §8 TMPDIR | OP1 の実際の子に一時の場所を明示（`--basetemp` を含む）。道の判断を先に終え、合ったときだけ試す | `run_study3_contract.py`、`test_k4_study3_0045.py`・`test_k4_gate_0045.py` の名前を集めるテスト |
+| §8 TMPDIR | OP1 の実際の子に一時の場所を明示（`--basetemp` を含む）。道の判断を先に終え（`--out`・作業木と両向きに包含しない）、合ったときだけ試す。子の開始時の確かめ（`conftest.py`）の成否と基底の未使用を求める | `run_study3_contract.py`、`tests/integration/conftest.py`、`test_k4_study3_0045.py`・`test_k4_gate_0045.py` の名前を集めるテスト |
 
 ## 2. 初回審査 #6424642994 の A〜E への対応
 
@@ -55,7 +56,7 @@
 
 ### B　3 ファイルの実行計画と子の一時の場所
 
-- 開発テストで走らせるテストを、関数の名前まで明示した（`study3_capacity2_devtest_nodes.txt`、177 の関数。§4）。子の pytest で
+- 開発テストで走らせるテストを、関数の名前まで明示した（`study3_capacity2_devtest_nodes.txt`。第 2 回の修正の後は 182 の関数。§4）。子の pytest で
   合成の seed のテストの名前を集めるテスト、合成の seed のテストを読み込むテスト、リポジトリ全体を `git grep` するテストの三つは
   開発テストから除き、OP1 で全体のリポジトリに対して走らせる（既存の検証は弱めない）
 - テストの中で子の pytest を起動する二つのテスト（`test_k4_study3_0045.py`・`test_k4_gate_0045.py` の名前を集めるテスト）は、
@@ -106,13 +107,66 @@
   段の札・検算の札・起動の札・OP1 の手元の記録に実効の値を書く。前の段の照合と受理の C5 は、札の値を確かめる
 - dry run の記載を実際の CLI（計測の口に `--no-execute`。サブコマンドはない）に合わせた
 
-## 3. 札の後の運用（再挑戦しない）
+## 2.1 第 2 回審査 #6424825220 の①〜④への対応
 
-- `launch` の終了の値が 6・7・8・9、または例外で終わったときは、その場で止め、終了の値（と、あれば monitor の external.json の
-  決めた欄）だけを報告する。どの clone・どの計算機・どの GO でも、もう一度 `launch` を呼ばない
-- 7（成否不明）で、正本に札が見えない場合も同じ。札がないことを、再挑戦してよい根拠にしない（変更文書 §7 (c)）。続けるかは、
-  新しい独立の判断で決める（案Ⅰへの移行を含む）
-- 8 は「札を取ったが monitor が起動しなかった」ことの記録で、消費済みとして扱う
+### ① 開発テストの対象の固定と、正本違いのケース
+
+- 開発テストは、一覧を一度だけ読み、PR の head の blob と同じ SHA-256・件数・重複なし・決めた形・書き出したファイルにその関数が
+  あることを確かめた配列だけを pytest に渡す（§4.3 の起動の手順）。一覧が読めない・空・合わないなら pytest を起動しない
+- 一覧：`study3_capacity2_devtest_nodes.txt`（182 の関数。SHA-256 `db102460c09dbbd172d34ae27e59dcef3dc17bafa4d939149b91d59c03be6ccb`）
+- `test_k4_study3_0045.py` の `_ctx` は `canonical` を `kw.setdefault` で置く（差し替えると二重の引数にならない）。正本違いの拒否例は、
+  launch の道具の照合で正本の照合まで届き、その理由で止まり、push・monitor とも 0 回であることを確かめる
+
+### ② 一時の場所と記録の保全、実際の子での確かめ
+
+- `TMPDIR` と `--out`・作業木は、等しい場合とどちら向きの包含も、試しの前に拒む（`--out=<TMPDIR>/basetemp-run` の例を含む）
+- 集める子・走らせる子の基底（`<TMPDIR>/basetemp-<区分>`）と成否の file が、使う直前にまだないことを求める
+- **実際の子での確かめ**：`tests/integration/conftest.py`（環境変数 `ANIMA_0045_TEMP_GUARD` があるときだけ働く）。その子の
+  pytest_configure（テストを集める前）で、環境の TMPDIR・PYTEST_DEBUG_TEMPROOT、その process の tempfile の一時の場所（空にして
+  求め直し、固定する）、その子の `--basetemp` が決めた値で、専用の場所の中にあり、まだないことを確かめ、成否だけ（`{"ok": 真偽,
+  "phase": 区分}`）を書く。合わなければ集める前に終了の値 97 で止まる。口は成否の file だけを読む（封印した出力は読まない）
+- 凍結の口（`run_contract_seeds.py`）は変えない。conftest は `tests/integration` の下のすべての pytest の起動で読まれるので、
+  入れ子の収集（テストの中で子の pytest を起動する二つのテスト）にも同じ指定を渡し、その成否を確かめる。`conftest.py` は
+  `TOOL_FILES` に入れ、承認の記録と OP1 の組の同一性に結ぶ
+- 開発テストも同じ確かめを使う（§4.3）
+
+### ③ 札の前に、今回の事前照合と dry run の証拠を結び付ける
+
+| 時点 | どこで確かめるか | 記録 | 欠けたとき |
+| --- | --- | --- | --- |
+| commands 2（dry run の前） | `precheck`：道具の照合（`prepare` の `for_launch`）、承認の記録・monitor、P4（実空きと W の残額） | `precheck.json`（HEAD・承認の記録・monitor・固定の設計・--out・git の値・P4・時刻） | `precheck` が 2 で何も書かない。launch は記録がない・形が違う・P4 が合わないなら 2 |
+| commands 3（dry run） | 計測の口の `--no-execute`。直後に external.json の SHA-256 を保存（手順） | external.json と、保存した SHA-256（運用の記録） | launch は、一度読んだバイトの判定と SHA-256 が保存した値と違えば 2 |
+| commands 3b（札の直前） | `launch`：道具の照合の再実行、P4（この時点）、二つの記録（同じ HEAD・承認の記録・monitor・固定の設計・--out、commands 2 が dry run より前）、正本・札・走らせる場所・資源 | 札の launch.json（両記録の SHA-256・P4 の両時点・git の値） | 2（push も monitor の起動もしない） |
+
+- 手順で担保する部分：vault の読み直しと、W の残額の決め方（変更文書 §9.5）、dry run の直後の SHA-256 の保存と monitor の終了の値の
+  記録は手順で行い、運用の記録（vault）に残す。launch はその値を引数で受け、記録と照らす
+- `prepare` の seed の照合（`scan_seed_mentions`）は、正本の branch の先端の決めた拡張子の照合で、§4 の全範囲の OP14 の照合や
+  commands 2・3・3b の手順の完了の証明ではない。OP14 の照合は承認の記録の `seed_recheck`（別の段階）で、launch はその欄が承認の
+  記録にあることを `check_approval` で確かめるだけ（照合し直さない）
+- dry run の記録と commands 2 の記録は、`O_NOFOLLOW` で一度だけ読み、判定と SHA-256 を同じバイトから作る。読めない・変わった・不明
+  なら、push と monitor をともに 0 回にする
+
+### ④ 札の同一性と、消費の後の扱い
+
+- 共通の照合は、全桁の commit を必須にした（`null` や短い commit で先端の照合を飛ばさない）。道具の側は、先端を自分で正本から
+  引いて渡す。札の時刻・SHA-256・P4・git の値の形も照らす（存在だけにしない）。手元で照合した値との対応は、monitor が札のバイトの
+  SHA-256（`marker_sha256`）を、launch から渡された札のバイトと照らし、受理の C3 も同じ値を照らすことで保つ
+- 受理の記録に写す `launch` は、辞書なら決めた欄だけ、辞書でなければ `invalid_form`
+- 終了の値と文言を、変更文書 §7 と報告の区分に合わせた（§3）
+
+## 3. 札の前後の終了の値と運用（再挑戦しない）
+
+| 終了の値 | 意味 | 扱い |
+| --- | --- | --- |
+| 2 | 札の前の拒否。push も monitor の起動もしていない | 未消費。続けるかは新しい判断 |
+| 6 | 札を取れなかった（既にある・変化なし・拒まれた・取り合いに負けた）。この呼び出しは起動しない | 勝った側の受理に影響しない。再挑戦しない |
+| 7 | 札の取得の成否か、今回作ったことを確かめられない | 起動したものとして扱い、再挑戦せず案Ⅰで終える（正本に札が見えなくても） |
+| 8 | 札を今回取り、本実行用の monitor（計測の口）を起動した後に、monitor が子の study3.py を起動する前に拒否した | 消費済み（monitor は起動済み、study3.py は起動していない）。monitor の external.json の決めた欄で事実を記録する。再挑戦しない |
+| 9 | この clone で札の取得を既に試みた（試みの印がある） | 同じ clone の再試行を拒む（push しない） |
+| 例外 | 札の後に途切れた | 起動したものとして扱い、再挑戦しない |
+
+- 6・7・8・9・例外のどれでも、その場で止め、終了の値（と、あれば monitor の external.json の決めた欄）だけを報告する。どの clone・
+  どの計算機・どの GO でも、もう一度 `launch` を呼ばない。続けるかは新しい独立の判断で決める（7 は案Ⅰで終える）
 
 ## 4. 開発時のテストの計画（別の承認の後にだけ行う）
 
@@ -121,8 +175,11 @@
 
 ### 4.1 範囲
 
-- 走らせる：`study3_capacity2_devtest_nodes.txt` に書いた 177 の関数だけ（`test_k4_study3_0045.py` 96、`test_k4_recheck_0045.py`
-  45、`test_k4_study3_capacity2_0045.py` 36。AST から静的に作った一覧。パラメータを持つ関数は、その全部の場合）
+- 走らせる：`study3_capacity2_devtest_nodes.txt` に書いた 182 の関数だけ（`test_k4_study3_0045.py` 96、`test_k4_recheck_0045.py`
+  45、`test_k4_study3_capacity2_0045.py` 41。AST から静的に作った一覧。パラメータを持つ関数は、その全部の場合。パラメータの定義から
+  の静的な見込みは 160 ＋ 135 ＋ 118 ＝ 413 件で、集めた数ではない）
+- 一覧の SHA-256：`db102460c09dbbd172d34ae27e59dcef3dc17bafa4d939149b91d59c03be6ccb`（PR の head の blob と同じであることを、走らせる
+  前に確かめる）
 - 除く（OP1 で全体に対して走らせる）：`test_k4_study3_0045.py` の
   `test_the_contract_runner_expects_the_names_of_the_seed_module`（子の pytest で合成の seed のテストの名前を集める）、
   `test_the_seed_module_uses_only_unused_contract_numbers`（合成の seed のテストを読み込む）、
@@ -134,24 +191,54 @@
 - 事前の確かめ：`df -B1 /home/claude` の空きが 1,200,000,000 以上（一時の最大の見込みの 2 倍）。`/tmp/pytest-of-root` の名前の一覧
   （中身を読まない）を記録する
 - 専用の場所：`mktemp -d /home/claude/cap2-devtest.XXXXXX`（0700）。作った直後に、実の道・所有・0700・装置番号・inode を記録し、
-  `/home/claude` と同じ装置であることを確かめる。中に `export/`・`tmp/`（0700）・`bt/`（`--basetemp`）・`log/` を作る
-- 書き出し：PR の head の commit から `git archive <commit> -- src pyproject.toml tests/anima_test_support.py tests/integration
-  experiments/0045_k4_forward_gate experiments/0042_as2b_rule_weight_transplant experiments/as1_closed_loop
-  experiments/as2b_choice experiments/0012_passive_world experiments/0038_as2b_forward_gate | tar -x -C <専用>/export`
-  （作業木を作らない・切り替えない。主の clone の index と作業木に触れない。追跡されたファイルの大きさの和は約 37 MB）
+  `/home/claude` と同じ装置であることを確かめる。中に `export/`・`tmp/`（0700。中に何もない）・`log/` を作る。pytest の基底は
+  `<専用>/tmp/basetemp-dev`（まだない場所）
+- 書き出し：PR の head の commit から、まず `git archive -o <専用>/export.tar <commit> -- src pyproject.toml tests/anima_test_support.py
+  tests/integration experiments/0045_k4_forward_gate experiments/0042_as2b_rule_weight_transplant experiments/as1_closed_loop
+  experiments/as2b_choice experiments/0012_passive_world experiments/0038_as2b_forward_gate` の終了の値が 0、次に
+  `tar -xf <専用>/export.tar -C <専用>/export` の終了の値が 0 であることを、それぞれ確かめる（どちらかが 0 でなければ止める）。
+  作業木を作らない・切り替えない。主の clone の index と作業木に触れない。追跡されたファイルの大きさの和は約 37 MB
 - 書き出しは git の管理の情報を持たないので、リポジトリ全体の検証には使わない（§4.1 の除いた三つ）
 
 ### 4.3 環境と命令
 
 - 環境は `env -i` で作り、決めた値だけを置く：`PATH`・`HOME`・`LC_ALL=C.UTF-8`・`TMPDIR=<専用>/tmp`・
   `PYTEST_DEBUG_TEMPROOT=<専用>/tmp`・`PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`・`PYTHONDONTWRITEBYTECODE=1`・`PYTHONNOUSERSITE=1`・
-  `GIT_CONFIG_COUNT=3`（`gc.auto=0`・`maintenance.auto=false`・`core.fsmonitor=false`）。`PYTEST_ADDOPTS`・`PYTHONPATH` は置かない
+  `GIT_CONFIG_COUNT=3`（`gc.auto=0`・`maintenance.auto=false`・`core.fsmonitor=false`）・`ANIMA_0045_TEMP_GUARD={"tmpdir":
+  "<専用>/tmp", "basetemp": "<専用>/tmp/basetemp-dev", "status": "<専用>/tmp/temp-guard-dev.json", "phase": "dev"}`。
+  `PYTEST_ADDOPTS`・`PYTHONPATH` は置かない
 - 子の確かめ（走らせる前）：同じ環境の `python3 -I -c 'import tempfile; print(tempfile.gettempdir())'` が `<専用>/tmp` と同じで、
   その後 `<専用>/tmp` が空。違えば止める
-- 命令（`<専用>/export` で）：`python3 -I -m pytest -q -p no:cacheprovider -o addopts= --rootdir <専用>/export
-  -c <専用>/export/pyproject.toml --basetemp=<専用>/bt $(cat <専用>/export/experiments/0045_k4_forward_gate/study3_capacity2_devtest_nodes.txt)
-  > <専用>/log/pytest.txt 2>&1`。`--basetemp` を与えるので、pytest は `/tmp/pytest-of-root` を計算も片づけもしない
-- 走らせた後：`/tmp/pytest-of-root` の名前の一覧が前と同じ。違えば報告して止める（片づけにも進まない）
+- 起動（`<専用>/export` で、同じ環境）：次の小さな起動の手順を `python3 -I` で実行し、一覧を一度だけ読んで確かめた配列だけを
+  pytest に渡す。どれかが合わなければ、pytest を起動せずに終了の値 3 で止める
+
+```python
+import ast, hashlib, os, re, sys
+WANT_SHA = "db102460c09dbbd172d34ae27e59dcef3dc17bafa4d939149b91d59c03be6ccb"
+FILES = ("test_k4_study3_0045.py", "test_k4_recheck_0045.py", "test_k4_study3_capacity2_0045.py")
+path = "experiments/0045_k4_forward_gate/study3_capacity2_devtest_nodes.txt"
+try:
+    raw = open(path, "rb").read()                       # 一度だけ読む
+    nodes = raw.decode("utf-8").split("\n")
+    assert hashlib.sha256(raw).hexdigest() == WANT_SHA and nodes[-1] == ""
+    nodes = nodes[:-1]
+    assert len(nodes) == 182 and len(set(nodes)) == 182
+    form = re.compile(r"^tests/integration/(" + "|".join(re.escape(f) for f in FILES) + r")::(test_[A-Za-z0-9_]+)$")
+    defined = {f: {n.name for n in ast.parse(open("tests/integration/" + f, encoding="utf-8").read()).body
+                   if isinstance(n, ast.FunctionDef)} for f in FILES}
+    for node in nodes:
+        m = form.match(node)
+        assert m and m.group(2) in defined[m.group(1)]
+except Exception:
+    sys.exit(3)                                         # pytest を起動しない
+os.execv(sys.executable, [sys.executable, "-I", "-m", "pytest", "-q", "-p", "no:cacheprovider", "-o", "addopts=",
+                          "--rootdir", os.getcwd(), "-c", os.path.join(os.getcwd(), "pyproject.toml"),
+                          "--basetemp=" + os.environ["TMPDIR"] + "/basetemp-dev", *nodes])
+```
+
+  出力は `<専用>/log/pytest.txt` に向ける。`--basetemp` を与えるので、pytest は `/tmp/pytest-of-root` を計算も片づけもしない
+- 走らせた後：`<専用>/tmp/temp-guard-dev.json` がちょうど `{"ok": true, "phase": "dev"}`（子の開始時の確かめが通った）、
+  `/tmp/pytest-of-root` の名前の一覧が前と同じ。どちらかが違えば報告して止める（片づけにも進まない）
 
 ### 4.4 ディスクの見込み
 
@@ -173,5 +260,5 @@
 
 ### 4.6 承認が要るもの
 
-§4.1 の 177 の関数の collect と実行、専用の場所の作成と削除、その前後の `df` と `/tmp/pytest-of-root` の名前の一覧。通らないテストが
+§4.1 の 182 の関数の collect と実行、専用の場所の作成と削除、その前後の `df` と `/tmp/pytest-of-root` の名前の一覧。通らないテストが
 あれば、通らなかった名前と、seed を使わないテストの出力から分かる原因だけを報告し、直す PR の版と再実行は別の判断を受ける。

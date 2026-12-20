@@ -1427,9 +1427,13 @@ def test_the_default_names_are_the_54_collected_from_the_approved_module_without
     sealed.mkdir()
     inner.mkdir(mode=0o700)
     # 子の pytest の一時の場所を、このテストの一時の場所の中に限る（既定の候補の pytest-of-<利用者> を計算も片づけもしない）
+    guard = {"tmpdir": str(inner), "basetemp": str(inner / "basetemp"), "status": str(inner / "guard.json"),
+             "phase": "inner"}                       # 子の開始時の確かめ（tests/integration/conftest.py。成否だけを書く）
     temp = {"TMPDIR": str(inner), "PYTEST_DEBUG_TEMPROOT": str(inner),
-            "PYTEST_ADDOPTS": "--basetemp=" + shlex.quote(str(inner / "basetemp"))}
+            "PYTEST_ADDOPTS": "--basetemp=" + shlex.quote(str(inner / "basetemp")),
+            "ANIMA_0045_TEMP_GUARD": json.dumps(guard)}
     collected = R.collect_names(ROOT, [R.SEED_MODULE], temp, sealed)
+    assert json.loads((inner / "guard.json").read_text(encoding="utf-8")) == {"ok": True, "phase": "inner"}
     assert collected is not None and len(collected) == R.EXPECTED_COUNT == len(set(collected)) == 54
     assert set(collected) == R.EXPECTED_NAMES
 

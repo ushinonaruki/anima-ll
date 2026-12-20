@@ -35,11 +35,15 @@ AS2b 9101〜9106、0039 32301〜32399、0040 33301〜33399、0041 34301〜34399�
 
 pytest の一時の場所（容量の試験に限る変更 #233 v0.3 §8）
 - 親の TMPDIR は、回ごとの新しい空の専用の場所（絶対の実の道・0700・自分の所有・--out と同じ装置、既定の候補 /tmp・/var/tmp・
-  /usr/tmp そのものでも、その中の pytest-of-<利用者> の中でもなく、作業木と --out の外）に限る。道の判断を先にすべて終え、
-  合ったときだけ、決めた環境の子で tempfile.gettempdir() がその場所と同じことを確かめる（不正な場所で一時のファイルを試さない）
-- 実際の子（集める・走らせる）には、凍結の口の env_extra で TMPDIR・PYTEST_DEBUG_TEMPROOT と、PYTEST_ADDOPTS の
-  --basetemp=<TMPDIR>/basetemp-<集める|走らせる> を明示する。--basetemp を与えた pytest は、既定の候補の pytest-of-<利用者> を
-  計算も片づけもしない（古い番号の場所の自動の片づけで保全物を消さない）。凍結の口は変えない
+  /usr/tmp そのものでも、その中の pytest-of-<利用者> の中でもなく、作業木・--out と等しくなく、どちら向きにも包含しない）に限る。
+  道の判断を先にすべて終え、合ったときだけ、TMPDIR だけを置いた子で tempfile.gettempdir() を試す（不正な場所で試さない）
+- 実際の子（集める・走らせる）には、凍結の口の env_extra で TMPDIR・PYTEST_DEBUG_TEMPROOT・PYTEST_ADDOPTS の
+  --basetemp=<TMPDIR>/basetemp-<collect|run> と、ANIMA_0045_TEMP_GUARD（子の開始時の確かめの指定）を明示する。凍結の口は変えない
+- 子の開始時の確かめ（tests/integration/conftest.py の pytest_configure。集める前）：その子の環境の TMPDIR・PYTEST_DEBUG_TEMPROOT、
+  tempfile の一時の場所（その process で求め直して固定する）、--basetemp が決めた値で未使用であること。成否だけを
+  <TMPDIR>/temp-guard-<区分>.json に書き、合わなければ終了の値 97 で止まる。この口は、使う直前に基底と成否の file がないこと、
+  子の後に成否が {"ok": true} であることを確かめる（封印した出力は読まない）。テストの中で子の pytest を起動するテストも、
+  同じ指定をその子に渡す（入れ子の収集）
 - 既定の候補の pytest-of-<利用者> の名前の一覧と、TMPDIR の同一性（装置・inode・0700・所有）を、集める前・集めた後・
   走らせる前・走らせた後に比べ、集めた後に変われば札を作らずに止め、走らせる前に変われば走らせず、走らせた後に変われば結果を
   完全でないとする。手元の public_summary.json に、git の実効の値と子の一時の場所を書く
@@ -195,13 +199,14 @@ def temp_isolation_problems(out: Path, root: Path, roots: tuple[str, ...] = DEFA
     bases = [Path(b) for b in roots]
     if tmp in bases or any(p.parent in bases and p.name.startswith("pytest-of-") for p in (tmp, *tmp.parents)):
         problems.append("TMPDIR が既定の候補そのものか、その中の pytest-of- の中")
-    if tmp == root or root in tmp.parents or tmp == out or out in tmp.parents:
-        problems.append("TMPDIR が作業木か --out の中")
+    for name, other in (("作業木", root), ("--out", out)):        # 等しい・どちら向きの包含も拒む（基底の初期化で記録を消さない）
+        if tmp == other or other in tmp.parents or tmp in other.parents:
+            problems.append(f"TMPDIR と{name}が同じか、一方が他方の中にある")
     if problems:
         return problems, None                              # 不正な場所では probe をしない
     probe = [sys.executable, "-I", "-c", "import sys, tempfile; sys.stdout.write(tempfile.gettempdir())"]
     try:
-        got = subprocess.run(probe, env=R.child_env(child_temp_env(tmp, "probe")), capture_output=True, timeout=60,
+        got = subprocess.run(probe, env=R.child_env({"TMPDIR": str(tmp)}), capture_output=True, timeout=60,
                              check=False).stdout.decode()
     except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
         got = None
@@ -210,12 +215,42 @@ def temp_isolation_problems(out: Path, root: Path, roots: tuple[str, ...] = DEFA
     return [], tmp
 
 
+GUARD_ENV = "ANIMA_0045_TEMP_GUARD"         # tests/integration/conftest.py が、実際の子の開始時に確かめる（§8）
+
+
+def guard_paths(tmp: Path, phase: str) -> tuple[Path, Path]:
+    """子の pytest の基底と、子の開始時の確かめの成否を書く file（どちらも専用の一時の場所の中）。"""
+    return tmp / f"basetemp-{phase}", tmp / f"temp-guard-{phase}.json"
+
+
 def child_temp_env(tmp: Path, phase: str) -> dict[str, str]:
     """実際の子（集める・走らせる）に明示する一時の場所。TMPDIR（stdlib の tempfile）、PYTEST_DEBUG_TEMPROOT（pytest の既定の
-    根）、PYTEST_ADDOPTS の --basetemp（pytest の基底。与えると既定の候補の pytest-of-<利用者> を計算も片づけもしない）。
-    凍結の口（run_contract_seeds.py）の child_env の env_extra として渡す（口は変えない）。"""
-    return {"TMPDIR": str(tmp), "PYTEST_DEBUG_TEMPROOT": str(tmp),
-            "PYTEST_ADDOPTS": "--basetemp=" + shlex.quote(str(tmp / f"basetemp-{phase}"))}
+    根）、PYTEST_ADDOPTS の --basetemp（pytest の基底。与えると既定の候補の pytest-of-<利用者> を計算も片づけもしない）と、
+    子の開始時の確かめ（tests/integration/conftest.py）の指定。凍結の口（run_contract_seeds.py）の child_env の env_extra として
+    渡す（口は変えない）。"""
+    base, status = guard_paths(tmp, phase)
+    guard = json.dumps({"tmpdir": str(tmp), "basetemp": str(base), "status": str(status), "phase": phase},
+                       sort_keys=True)
+    return {"TMPDIR": str(tmp), "PYTEST_DEBUG_TEMPROOT": str(tmp), "PYTEST_ADDOPTS": "--basetemp=" + shlex.quote(str(base)),
+            GUARD_ENV: guard}
+
+
+def unused_before(tmp: Path, phase: str) -> bool:
+    """使う直前に、その子の基底と成否の file がまだないこと（pytest は既にある基底を消して作り直すため）。"""
+    return not any(os.path.lexists(p) for p in guard_paths(tmp, phase))
+
+
+def guard_passed(tmp: Path, phase: str) -> bool:
+    """実際の子が開始時の確かめを通したこと：成否の file が通常のファイルで、ちょうど {"ok": true, "phase": 区分}。
+    不在・読めない・別の形は、通していないとする（封印した出力は読まない）。"""
+    status = guard_paths(tmp, phase)[1]
+    try:
+        st = os.lstat(status)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > 1024:
+            return False
+        return json.loads(status.read_text(encoding="utf-8")) == {"ok": True, "phase": phase}
+    except (OSError, ValueError):
+        return False
 
 
 def same_temp_dir(tmp: Path, before: os.stat_result) -> bool:
@@ -235,7 +270,8 @@ def command_form(paths: list[str], *, seeds: bool) -> list[str]:
     """走らせる命令の形（機械や場所に依らない部分）。関門の口の pytest_command と同じ引数に、junit の XML を封印へ向ける。
     seeds が真なら、誤って集めないための環境変数を置く（GO ではない）。"""
     env = [f"{ENV_NAME}={ENV_VALUE}"] if seeds else []
-    temp = ["TMPDIR=<tmp>", "PYTEST_DEBUG_TEMPROOT=<tmp>", "PYTEST_ADDOPTS=--basetemp=<tmp>/basetemp-run"]
+    temp = ["TMPDIR=<tmp>", "PYTEST_DEBUG_TEMPROOT=<tmp>", "PYTEST_ADDOPTS=--basetemp=<tmp>/basetemp-run",
+            f"{GUARD_ENV}=<tmp, <tmp>/basetemp-run, <tmp>/temp-guard-run.json, run>"]
     return [*env, *temp, "python", "-I", "-m", "pytest", "-q", "-p", "no:cacheprovider", "--rootdir", "<root>", "-c",
             "<root>/pyproject.toml", "--junitxml=<sealed>/junit.xml", *paths]
 
@@ -356,9 +392,13 @@ def main(argv: list[str] | None = None, *, git=None, canonical=None, seed_scan=N
         sealed = out / "sealed"
         sealed.mkdir(parents=True, exist_ok=False)
         os.chmod(sealed, 0o700)
+        if not unused_before(tmp, "collect"):
+            raise G.AttemptRefused("集める子の基底か成否の file が、使う前からある")
         collected = (collector or R.collect_names)(root, files, env_extra | child_temp_env(tmp, "collect"), sealed)
         if areas() != areas_before or not same_temp_dir(tmp, tmp_stat):
             raise G.AttemptRefused("集める子の後に、既定の pytest の一時の場所か TMPDIR が変わった")
+        if not guard_passed(tmp, "collect"):
+            raise G.AttemptRefused("集める子の開始時に、一時の場所の確かめが通っていない")
         if not collected or len(collected) != len(set(collected)):
             raise G.AttemptRefused("走らせる前に、集めるテストの名前を得られなかった")
         if kind == "study3_seeds" and (len(collected) != EXPECTED_COUNT or set(collected) != EXPECTED_NAMES):
@@ -390,14 +430,15 @@ def main(argv: list[str] | None = None, *, git=None, canonical=None, seed_scan=N
         return EXIT_UNCONFIRMED
     # ---- 札の後：何が起きても結果を札に書く（技術の失敗を含む）。走らせ直さない ----
     try:
-        if areas() != areas_before or not same_temp_dir(tmp, tmp_stat):
-            run = {"returncode": None, "results": [], "junit_problem": "走らせる前に一時の場所が変わった"}
+        if areas() != areas_before or not same_temp_dir(tmp, tmp_stat) or not unused_before(tmp, "run"):
+            run = {"returncode": None, "results": [], "junit_problem": "走らせる前に一時の場所が変わった・基底が使用済み"}
         else:
             run = (runner or R.run_isolated_pytest)(root, files, env_extra | child_temp_env(tmp, "run"), sealed)
         verdict = evaluate_run(collected, run, expected)
-        if areas() != areas_before or not same_temp_dir(tmp, tmp_stat):
+        if areas() != areas_before or not same_temp_dir(tmp, tmp_stat) or not guard_passed(tmp, "run"):
             verdict = {**verdict, "complete": False, "all_passed": False,
-                       "problems": [*verdict["problems"], "走らせた子の後に、既定の pytest の一時の場所か TMPDIR が変わった"]}
+                       "problems": [*verdict["problems"],
+                                    "走らせた子の後に、一時の場所が変わったか、子の開始時の確かめが通っていない"]}
         unchanged = identity(root) == before
     except BaseException as exc:          # noqa: BLE001 — 走らせた後の予期しない例外。区分だけを書く
         verdict = failure_verdict(f"予期しない例外 {type(exc).__name__}")

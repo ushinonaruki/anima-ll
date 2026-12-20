@@ -1,19 +1,19 @@
 """実験 0045 ③ の容量の試験に限る変更（#233 v0.3。capacity2）の契約テスト（seed を使わない。脳を作らない）。
 
-- 旧段：実運用の入口（study3.py・monitor の計測・accept）で、R2 の有無に依らず永久に拒否
+- 旧段：実運用の入口（study3.py・monitor の計測・precheck・launch・accept）で、R2 の有無に依らず永久に拒否
 - §4 の seed の規則：手で作った固定の設計の値だけで、六つの範囲の上端の最大の次の 8 個を一組だけ。avoided の読み、重なりでは
   走らず次の組を探さない（実物の固定の設計から capacity2 の組を算出しない。test_k4_study3_0045.py の守りを共有する）
 - §5 の旧状態の照合：R2 が main の木と作業木のそれぞれでちょうど 1 件（欠落・余分・別の版・一覧を取れない・symlink・正本の旧段の
   札・R1 と F2 の不一致は拒否）
-- §6 の結び付け：capacity_exception の三つの SHA-256・本人の決定・変更文書の受理・見積もりの版を確定の値と照らす、受理の記録の
-  amendment_sha256、記録する launch は決めた欄だけ
-- §7 の起動の札：道具・monitor・受理の C3 が同じ照合（launch_marker_problems）を使う。起動側（monitor_0045.py launch）は、札の前に
-  commands 2（道具の照合）・dry run の監督の判定・commands 3b（正本・走らせる場所・P4）を確かめ、どの前提の不成立でも push と
-  monitor の起動が 0 回。既にある札・同じ commit は 6、成否不明・先端の不一致は 7、札の後の monitor の拒否は 8、同じ clone の
-  二度目は 9（push しない）。札は一度だけ使え、別の token・使用済みは監督の前に拒否。旧状態と起動の札の両方の照合を有効にした、
-  架空の入力による一連の成功と、不一致の拒否
-- §8：道具の git の実効の値（取得の失敗を含む）、OP1 の子の pytest の一時の場所（道の判断の後だけ試す・実際の子への明示・前後の
-  比べ）、seed の照合の装置番号の基準
+- §6 の結び付け：capacity_exception を確定の値と照らす、受理の記録の amendment_sha256、記録する launch は決めた欄だけ（辞書で
+  ないものは写さない）
+- §7 の起動の札：道具・monitor・受理の C3 が同じ照合（launch_marker_problems）を使う。commit は全桁が必須、札のほかの欄（時刻・
+  SHA-256・P4 の両時点・git の値）の形も照らす。手順は commands 2（precheck の記録）→ dry run（直後に SHA-256 を保存）→ launch
+  （commands 3b と札）。どの前提の不成立でも push と monitor の起動が 0 回。札を取れない 6、成否不明 7、monitor は起動したが子の
+  study3.py の前に拒否した 8、同じ clone の再試行 9。札は一度だけ使え、別の token・別の札のバイト・使用済みは監督の前に拒否。
+  旧状態と起動の札の両方の照合を有効にした、架空の入力による一連の成功と、不一致の拒否
+- §8：道具の git の実効の値、OP1 の子の pytest の一時の場所（道の判断の後だけ試す・--out と両向きに包含しない・実際の子への明示・
+  子の開始時の確かめ（tests/integration/conftest.py）の成否・基底の未使用・前後の比べ）、seed の照合の装置番号の基準
 
 一時の bare の git を origin にする（作業木に触れない commit で札を置く）。実物の記録は、R1・R2・F1〜F3・変更文書のバイトを
 写して SHA-256 を照らすだけ（中身を表示しない）。本物の study3.py の本実行・monitor の監督は起動しない（偽の monitor と、手で作った
@@ -22,6 +22,7 @@
 
 from __future__ import annotations
 
+import datetime
 import getpass
 import hashlib
 import importlib.util
@@ -30,6 +31,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -50,6 +52,7 @@ def _shared(name: str, path: Path):
 
 H = _shared("test_k4_study3_0045_for_capacity2", ROOT / "tests" / "integration" / "test_k4_study3_0045.py")
 S3, G, MON, RC, SR = H.S3, H.G, H.MON, H.RC, H.SR
+GUARD = _shared("conftest_temp_guard_0045_test", ROOT / S3.TEMP_GUARD_REL)
 DIGEST = S3.PREREG_SHA256
 R2_REL = f"{S3.ATTEMPTS_REL}/{S3.external_name('capacity', DIGEST)}"
 OLD_FILES = [R2_REL, S3.OLD_APPROVAL_REL] + [S3.CHECKED_FILES[n][0] for n in S3.FIXED_SHAS]
@@ -88,10 +91,7 @@ def mini(tmp_path) -> dict:
 
 
 def _payload(head: str, approval_sha: str, *, token: str = TOKEN, monitor_sha: str = MONITOR_SHA, **change) -> dict:
-    return {"experiment": S3.EXPERIMENT, "step": "capacity2", "prereg_sha256": DIGEST,
-            "amendment_sha256": S3.AMENDMENT_SHA256, "approval_sha256": approval_sha, "monitor_sha256": monitor_sha,
-            "repo_head": head, "token_sha256": S3.token_sha256(token), "created_at": "t",
-            "dry_run_external_sha256": "0" * 64, "p4": {"free_bytes": 1}, "git_config": dict(S3.GIT_SAFE_VALUES)} | change
+    return H.marker_payload(head, approval_sha, monitor_sha, token=token, **change)
 
 
 def _marker(m: dict, *, token: str = TOKEN, parent: str | None = None, extra: dict | None = None,
@@ -105,6 +105,16 @@ def _marker(m: dict, *, token: str = TOKEN, parent: str | None = None, extra: di
     commit = git.commit_files(files, parent or head, "launch (test)")
     assert git.push_create(commit, S3.LAUNCH_REF) == "created"
     return commit
+
+
+def _marker_bytes(git, commit: str) -> bytes:
+    return git.out_bytes("cat-file", "blob", f"{commit}:launch.json")
+
+
+def _record(git, commit: str, token: str = TOKEN, **change) -> dict:
+    """external.json の launch（決めた五つの欄）。"""
+    return {"ref": S3.LAUNCH_REF, "commit": commit, "verified": True, "token_sha256": S3.token_sha256(token),
+            "marker_sha256": hashlib.sha256(_marker_bytes(git, commit)).hexdigest()} | change
 
 
 def _tip(git) -> str | None:
@@ -137,20 +147,27 @@ def test_capacity2_is_its_own_step_and_the_old_step_names_do_not_overlap() -> No
         assert not old.match(name) and S3.step_record_pattern("capacity2").match(name)
     assert old.match(S3.external_name("capacity", DIGEST))
     assert S3.CLAIM_REF_FORM.match(S3.LAUNCH_REF) and S3.LAUNCH_REF.endswith(S3.AMENDMENT_SHA256)
-    assert "amendment_sha256" in S3.EXTERNAL_KEYS
+    assert "amendment_sha256" in S3.EXTERNAL_KEYS and S3.TEMP_GUARD_REL in S3.TOOL_FILES
     assert "tests/integration/test_k4_study3_capacity2_0045.py" in S3.CONTRACT_SUITE
+    assert (MON.EXIT_REFUSED, MON.EXIT_LAUNCH_NOT_TAKEN, MON.EXIT_LAUNCH_UNKNOWN, MON.EXIT_LAUNCH_CONSUMED,
+            MON.EXIT_LAUNCH_ATTEMPTED) == (2, 6, 7, 8, 9)
 
 
 def test_the_old_step_is_refused_at_every_real_entry(tmp_path, capsys) -> None:
-    """R2 の有無に依らず、study3.py・monitor の計測（dry run を含む）・accept の口で旧段を扱わない（何も読まず書かない）。"""
+    """R2 の有無に依らず、study3.py・monitor の計測（dry run を含む）・precheck・launch・accept の口で旧段を扱わない。"""
     assert S3.main(["--step", "capacity", "--out", str(tmp_path / "a")]) == S3.EXIT_REFUSED
     assert S3.main(["--step", "capacity", "--execute", "--out", str(tmp_path / "b")]) == S3.EXIT_REFUSED
-    run_argv = ["--repo", str(tmp_path), "--step", "capacity", "--approval", f"{S3.APPROVALS_REL}/study3_capacity.json",
+    approval = f"{S3.APPROVALS_REL}/study3_capacity.json"
+    run_argv = ["--repo", str(tmp_path), "--step", "capacity", "--approval", approval,
                 "--out", str(tmp_path / "o"), "--record", str(tmp_path / "r")]
     assert MON.run(run_argv) == MON.EXIT_REFUSED and MON.run([*run_argv, "--no-execute"]) == MON.EXIT_REFUSED
+    assert MON.main(["precheck", *run_argv, "--w-remaining", "0"]) == MON.EXIT_REFUSED
+    launch_argv = [*run_argv, "--precheck-record", str(tmp_path / "p"), "--dry-run-record", str(tmp_path / "d"),
+                   "--dry-run-monitor-exit", "0", "--dry-run-sha256", "0" * 64, "--w-remaining", "0"]
+    assert MON.main(["launch", *launch_argv]) == MON.EXIT_REFUSED
     accept_argv = ["accept", "--repo", str(tmp_path), "--step", "capacity", "--record", str(tmp_path / "r"),
                    "--out", str(tmp_path / "o"), "--monitor-exit", "0", "--monitor-stdout", str(tmp_path / "x"),
-                   "--monitor-stderr", str(tmp_path / "y"), "--dest", str(tmp_path / "d")]
+                   "--monitor-stderr", str(tmp_path / "y"), "--dest", str(tmp_path / "e")]
     assert MON.main(accept_argv) == MON.EXIT_REFUSED
     assert sorted(p.name for p in tmp_path.iterdir()) == []
     capsys.readouterr()
@@ -218,13 +235,18 @@ def test_the_acceptance_of_capacity2_needs_the_one_launch_marker(repo) -> None:
     acc, _ = H._accept(repo, "capacity2", commit=False)
     assert acc["outcome_class"] == "accepted_completed"
     launch = acc["external"]["launch"]
-    for broken in (None, launch | {"verified": False}, launch | {"commit": "0" * 40},
-                   launch | {"token_sha256": "0" * 64}, launch | {"ref": f"{S3.CLAIM_REF_PREFIX}/launch/{'0' * 64}"},
-                   launch | {"token": TOKEN}):                                # 決めた欄でないもの（元の値など）
+    for broken in (None, launch | {"verified": False}, launch | {"commit": "0" * 40}, launch | {"commit": None},
+                   launch | {"commit": launch["commit"][:12]}, launch | {"token_sha256": "0" * 64},
+                   launch | {"marker_sha256": "0" * 64}, launch | {"marker_sha256": None},
+                   launch | {"ref": f"{S3.CLAIM_REF_PREFIX}/launch/{'0' * 64}"},
+                   launch | {"token": TOKEN}, "not a dict", [launch]):
         acc, _ = H._accept(repo, "capacity2", commit=False, launch=broken)
-        assert acc["outcome_class"] == "not_accepted" and acc["checks"]["C3"] is False
+        assert acc["outcome_class"] == "not_accepted" and acc["checks"]["C3"] is False, broken
+        written = acc["external"]["launch"]
         if isinstance(broken, dict):
-            assert set(acc["external"]["launch"]) == S3.LAUNCH_RECORD_KEYS    # 写すのは決めた欄だけ
+            assert set(written) == S3.LAUNCH_RECORD_KEYS                       # 写すのは決めた欄だけ
+        elif broken is not None:
+            assert written == "invalid_form"                                    # 辞書でないものは写さない
 
 
 def test_a_step_other_than_capacity2_is_not_accepted_with_a_launch_field(repo) -> None:
@@ -346,25 +368,59 @@ def test_a_marker_of_another_form_does_not_let_the_tool_run(mini, broken) -> Non
     tip = _marker(mini, **kw)
     approval_sha = _sha(mini["work"] / APPROVAL_REL)
     assert S3.launch_problems(mini["git"], mini["head"], approval_sha, MONITOR_SHA, DIGEST, TOKEN)
-    ext = {"approval_sha256": approval_sha,
-           "launch": {"ref": S3.LAUNCH_REF, "commit": tip, "verified": True, "token_sha256": S3.token_sha256(TOKEN)}}
+    ext = {"approval_sha256": approval_sha, "launch": _record(mini["git"], tip)}
     assert MON._launch_ok(S3, mini["git"], ext, mini["head"], {"monitor_sha256": MONITOR_SHA}, DIGEST) is False
 
 
-def test_the_acceptance_check_uses_the_same_marker_check(mini) -> None:
+P4_OK = dict(H.TEST_P4)
+FIELD_BREAKS = {
+    "created_at_free_text": {"created_at": "t"},
+    "created_at_naive": {"created_at": "2026-01-01T00:00:00"},
+    "precheck_sha_short": {"precheck_sha256": "1" * 63},
+    "dry_sha_upper": {"dry_run_external_sha256": "A" * 64},
+    "p4_one_point": {"p4": {"commands3b": P4_OK}},
+    "p4_free_one_byte": {"p4": {"commands2": P4_OK | {"free_bytes": 1, "budget_bytes": 1}, "commands3b": P4_OK}},
+    "p4_negative_w": {"p4": {"commands2": P4_OK, "commands3b": P4_OK | {"w_remaining_bytes": -1,
+                                                                        "budget_bytes": 3 * 10 ** 9 + 1}}},
+    "p4_budget_not_difference": {"p4": {"commands2": P4_OK | {"budget_bytes": 2_999_999_999}, "commands3b": P4_OK}},
+    "p4_budget_below": {"p4": {"commands2": P4_OK, "commands3b": P4_OK | {"w_remaining_bytes": 400_000_000,
+                                                                           "budget_bytes": 2_600_000_000}}},
+    "p4_bool": {"p4": {"commands2": P4_OK | {"w_remaining_bytes": False}, "commands3b": P4_OK}},
+    "p4_extra_key": {"p4": {"commands2": P4_OK | {"x": 1}, "commands3b": P4_OK}},
+    "git_config": {"git_config": {"gc.auto": "1", "maintenance.auto": "false", "core.fsmonitor": "false"}},
+}
+
+
+@pytest.mark.parametrize("broken", sorted(FIELD_BREAKS))
+def test_every_marker_field_is_checked_not_only_its_presence(mini, broken) -> None:
+    tip = _marker(mini, **FIELD_BREAKS[broken])
+    approval_sha = _sha(mini["work"] / APPROVAL_REL)
+    assert S3.launch_problems(mini["git"], mini["head"], approval_sha, MONITOR_SHA, DIGEST, TOKEN)
+    ext = {"approval_sha256": approval_sha, "launch": _record(mini["git"], tip)}
+    assert MON._launch_ok(S3, mini["git"], ext, mini["head"], {"monitor_sha256": MONITOR_SHA}, DIGEST) is False
+
+
+def test_the_acceptance_check_uses_the_same_marker_check_with_a_full_commit(mini) -> None:
     tip = _marker(mini)
     approval_sha = _sha(mini["work"] / APPROVAL_REL)
-    launch = {"ref": S3.LAUNCH_REF, "commit": tip, "verified": True, "token_sha256": S3.token_sha256(TOKEN)}
+    launch = _record(mini["git"], tip)
     ok = {"approval_sha256": approval_sha, "launch": launch}
     approval = {"monitor_sha256": MONITOR_SHA}
     assert MON._launch_ok(S3, mini["git"], ok, mini["head"], approval, DIGEST) is True
     for ext, appr in (({**ok, "launch": launch | {"extra": 1}}, approval),
+                      ({**ok, "launch": launch | {"commit": None}}, approval),            # 先端との照合を飛ばさない
+                      ({**ok, "launch": launch | {"commit": tip[:7]}}, approval),
+                      ({**ok, "launch": launch | {"marker_sha256": "0" * 64}}, approval),
                       ({**ok, "launch": launch | {"token_sha256": S3.token_sha256("ab" * 32)}}, approval),
                       ({**ok, "approval_sha256": "0" * 64}, approval), (ok, {"monitor_sha256": "0" * 64})):
         assert MON._launch_ok(S3, mini["git"], ext, mini["head"], appr, DIGEST) is False
+    kw = {"head": mini["head"], "approval_sha256": approval_sha, "monitor_sha256": MONITOR_SHA, "digest": DIGEST,
+          "token_sha256": S3.token_sha256(TOKEN)}
+    assert S3.launch_marker_problems(mini["git"], commit=None, **kw)                   # commit は必須
+    assert S3.launch_marker_problems(mini["git"], commit=tip, **kw) == []
 
 
-# ---- §7：monitor の起動の前（一度だけ使える札・別の token） ------------------------------------------------------------
+# ---- §7：monitor の起動の前（一度だけ使える札・別の token・別の札のバイト） ------------------------------------------
 
 def _run_argv(m: dict, record: str, *extra: str) -> list[str]:
     return ["--repo", str(m["work"]), "--step", "capacity2", "--approval", APPROVAL_REL, "--out", str(m["tmp"] / "out"),
@@ -373,24 +429,25 @@ def _run_argv(m: dict, record: str, *extra: str) -> list[str]:
 
 def test_the_monitor_does_not_start_capacity2_directly_or_a_dry_run_with_a_ticket(mini) -> None:
     assert MON.run(_run_argv(mini, "r1"), tool=S3, git=mini["git"]) == MON.EXIT_REFUSED
-    ticket = MON.Ticket(S3.LAUNCH_REF, "0" * 40, TOKEN)
+    ticket = MON.Ticket(S3.LAUNCH_REF, "0" * 40, TOKEN, b"{}")
     assert MON.run(_run_argv(mini, "r2", "--no-execute"), ticket=ticket, tool=S3, git=mini["git"]) == MON.EXIT_REFUSED
     assert not (mini["tmp"] / "r1").exists() and not (mini["tmp"] / "r2").exists() and _tip(mini["git"]) is None
 
 
-@pytest.mark.parametrize("case", ["other_commit", "other_token", "used_ticket", "other_ref"])
+@pytest.mark.parametrize("case", ["other_commit", "other_token", "used_ticket", "other_ref", "other_marker_bytes",
+                                  "no_marker_bytes"])
 def test_the_monitor_checks_the_ticket_before_supervising(mini, case) -> None:
-    """札の先端・token・使用済み・ref のどれかが合わなければ、監督（study3.py の起動）の前に拒否し、記録に残す。"""
+    """札の先端・token・札のバイト・使用済み・ref のどれかが合わなければ、監督（study3.py の起動）の前に拒否し、記録に残す。"""
     tip = _marker(mini)
-    ticket = MON.Ticket(S3.LAUNCH_REF, tip, TOKEN)
-    if case == "other_commit":
-        ticket = MON.Ticket(S3.LAUNCH_REF, "0" * 40, TOKEN)
-    elif case == "other_token":
-        ticket = MON.Ticket(S3.LAUNCH_REF, tip, "ab" * 32)
-    elif case == "used_ticket":
+    raw = _marker_bytes(mini["git"], tip)
+    ticket = {"other_commit": MON.Ticket(S3.LAUNCH_REF, "0" * 40, TOKEN, raw),
+              "other_token": MON.Ticket(S3.LAUNCH_REF, tip, "ab" * 32, raw),
+              "other_ref": MON.Ticket(f"{S3.CLAIM_REF_PREFIX}/launch/{'0' * 64}", tip, TOKEN, raw),
+              "other_marker_bytes": MON.Ticket(S3.LAUNCH_REF, tip, TOKEN, raw + b"\n"),
+              "no_marker_bytes": MON.Ticket(S3.LAUNCH_REF, tip, TOKEN, b"")}.get(case)
+    if case == "used_ticket":
+        ticket = MON.Ticket(S3.LAUNCH_REF, tip, TOKEN, raw)
         assert ticket.consume() is True and ticket.consume() is False
-    else:
-        ticket = MON.Ticket(f"{S3.CLAIM_REF_PREFIX}/launch/{'0' * 64}", tip, TOKEN)
     assert MON.run(_run_argv(mini, "r"), ticket=ticket, tool=S3, git=mini["git"]) == MON.EXIT_REFUSED
     ext = json.loads((mini["tmp"] / "r" / "external.json").read_text(encoding="utf-8"))
     assert ext["started"] is False and ext["refused"] == "launch_ticket_unverified"
@@ -399,11 +456,11 @@ def test_the_monitor_checks_the_ticket_before_supervising(mini, case) -> None:
 
 
 def test_a_ticket_can_be_used_only_once() -> None:
-    ticket = MON.Ticket(S3.LAUNCH_REF, "0" * 40, TOKEN)
+    ticket = MON.Ticket(S3.LAUNCH_REF, "0" * 40, TOKEN, b"{}")
     assert [ticket.consume(), ticket.consume(), ticket.consume()] == [True, False, False]
 
 
-# ---- §7：起動側（monitor_0045.py launch）。札の前の確かめと、札の後 ---------------------------------------------------
+# ---- §7：commands 2（precheck）・dry run・launch（commands 3b と札） ---------------------------------------------------
 
 class Counting(S3.Git):
     """push の回数を数える git（札の前の拒否で push が 0 回であることを確かめる）。"""
@@ -413,35 +470,59 @@ class Counting(S3.Git):
         return super().push_create(commit, ref)
 
 
-def _dry(env: dict, name: str = "dry", *, monitor_exit_clean: bool = True, **change) -> Path:
-    """直前の dry run の monitor の記録（external.json の決めた欄だけを手で置いたもの）。"""
-    work, d = env["work"], env["run"] / name
-    d.mkdir()
-    dry_out = env["run"] / f"{name}_out"
-    ext = {"step": "capacity2", "command": MON.tool_command(work, "capacity2", dry_out, None, False),
-           "started": True, "refused": None, "exit_code": 0, "tool_stderr_category": "empty",
-           "monitor_verdict": {"clean": monitor_exit_clean, "problems": [] if monitor_exit_clean else ["limit_wall"]},
-           "stopped_by_monitor": None, "leftover_after_exit": 0, "remaining_after_stop": 0,
-           "remaining_after_leftover_stop": 0, "unreadable_at_stop": 0, "child_stopped": True, "identity_unknown": False,
-           "repo_head": H._git(work, "rev-parse", "HEAD"), "approval_sha256": _sha(work / APPROVAL_REL),
-           "monitor_sha256": MONITOR_SHA, "fixed_sha256": _sha(work / MON.FIXED), "launch": None} | change
-    (d / "external.json").write_text(json.dumps(ext, ensure_ascii=False), encoding="utf-8")
-    return d
-
-
 @pytest.fixture
 def launch_env(repo) -> dict:
-    """capacity2 の承認の記録を置いた一時の正本と、0700 の走らせる場所（--out・--record・dry run の記録の親）。"""
+    """capacity2 の承認の記録を置いた一時の正本と、0700 の走らせる場所（--out・--record・各記録の親）。"""
     H._commit_approval(repo, "capacity2", H._approval(repo, "capacity2"))
     run = repo["tmp"] / "run"
     run.mkdir(mode=0o700)
     os.chmod(run, 0o700)
-    return {"repo": repo, "work": repo["work"], "run": run, "calls": []}
+    return {"repo": repo, "work": repo["work"], "run": run, "calls": [], "n": 0}
+
+
+def _ctx(env: dict, work: Path | None = None, **kw):
+    return H._ctx(work or env["work"], local=env["repo"]["local"], **kw)
+
+
+def _precheck(env: dict, *, name: str | None = None, out: Path | None = None, free: int = 3_000_000_000, w: int = 0,
+              ctx=None, git=None, step: str = "capacity2", work: Path | None = None) -> tuple[int, Path]:
+    """commands 2 を実際の precheck の口で行う（手で作った固定の設計の値・偽の正本の照合）。(終了の値, 記録の場所)。"""
+    env["n"] += 1
+    work = work or env["work"]
+    record = env["run"] / (name or f"pre{env['n']}")
+    argv = ["--repo", str(work), "--step", step, "--approval", f"{S3.APPROVALS_REL}/study3_{step}.json",
+            "--out", str(out or env["run"] / "out"), "--w-remaining", str(w), "--record", str(record)]
+    code = MON.precheck(argv, tool=S3, git=git or S3.Git(work), context=ctx or _ctx(env, work),
+                        free_bytes=lambda path: free, fixed=H.make_test_fixed())
+    return code, record
+
+
+def _dry(env: dict, name: str = "dry", *, monitor_exit_clean: bool = True, precheck: bool = True, ctx=None,
+         work: Path | None = None, **change) -> Path:
+    """直前の dry run の monitor の記録（external.json の決めた欄だけを手で置いたもの）。precheck が真なら、その前に今の HEAD で
+    commands 2 を行い、env["pre"] に記録の場所を置く。"""
+    work = work or env["work"]
+    if precheck:
+        env["pre"] = _precheck(env, ctx=ctx, work=work)[1]
+    d = env["run"] / name
+    d.mkdir()
+    dry_out = env["run"] / f"{name}_out"
+    ext = {"step": "capacity2", "command": MON.tool_command(work, "capacity2", dry_out, None, False),
+           "started": True, "refused": None, "exit_code": 0, "tool_stdout_category": "not_json",
+           "tool_stderr_category": "empty",
+           "monitor_verdict": {"clean": monitor_exit_clean, "problems": [] if monitor_exit_clean else ["limit_wall"]},
+           "stopped_by_monitor": None, "stopped_processes": 0, "leftover_after_exit": 0, "remaining_after_stop": 0,
+           "remaining_after_leftover_stop": 0, "unreadable_at_stop": 0, "child_stopped": True, "identity_unknown": False,
+           "repo_head": H._git(work, "rev-parse", "HEAD"), "approval_sha256": _sha(work / APPROVAL_REL),
+           "monitor_sha256": MONITOR_SHA, "fixed_sha256": _sha(work / MON.FIXED), "launch": None,
+           "started_at": datetime.datetime.now(datetime.UTC).isoformat()} | change
+    (d / "external.json").write_text(json.dumps(ext, ensure_ascii=False), encoding="utf-8")
+    return d
 
 
 def _launch(env: dict, dry: Path | None, *, git=None, ctx=None, record: str = "rec", out: Path | None = None,
             step: str = "capacity2", monitor=None, check=None, free: int = 3_000_000_000, w: int = 0,
-            dry_exit: int = 0, work: Path | None = None) -> int:
+            dry_exit: int = 0, work: Path | None = None, pre: Path | None = None, dry_sha: str | None = None) -> int:
     work = work or env["work"]
     git = git or env.setdefault("git", Counting(work))
 
@@ -449,44 +530,71 @@ def _launch(env: dict, dry: Path | None, *, git=None, ctx=None, record: str = "r
         env["calls"].append({"argv": argv, "ticket": ticket})
         return 0 if monitor is None else monitor(ticket)
 
+    dry = dry or env["run"] / "no-dry"
+    if dry_sha is None:
+        dry_sha = _sha(dry / "external.json") if (dry / "external.json").exists() else "0" * 64
     argv = ["--repo", str(work), "--step", step, "--approval", f"{S3.APPROVALS_REL}/study3_{step}.json",
             "--out", str(out or env["run"] / "out"), "--record", str(env["run"] / record),
-            "--dry-run-record", str(dry or env["run"] / "no-dry"), "--dry-run-monitor-exit", str(dry_exit),
+            "--precheck-record", str(pre or env.get("pre") or env["run"] / "no-pre"),
+            "--dry-run-record", str(dry), "--dry-run-monitor-exit", str(dry_exit), "--dry-run-sha256", dry_sha,
             "--w-remaining", str(w)]
     return MON.launch(argv, tool=S3, git=git, cgroup={}, run_monitor=run_monitor,
                       check=check or (lambda limits, out_, record_, cgroup: None),
-                      context=ctx or H._ctx(work, local=env["repo"]["local"]), free_bytes=lambda path: free,
-                      fixed=H.make_test_fixed())
+                      context=ctx or _ctx(env, work), free_bytes=lambda path: free, fixed=H.make_test_fixed())
 
 
 def _intent(work: Path) -> Path:
     return work / ".git" / MON.LAUNCH_INTENT_NAME
 
 
+def test_commands_2_writes_its_record_only_when_every_check_passes(launch_env) -> None:
+    env = launch_env
+    git = Counting(env["work"])
+    code, record = _precheck(env, git=git)
+    rec = json.loads((record / "precheck.json").read_text(encoding="utf-8"))
+    assert code == 0 and set(rec) == MON.PRECHECK_KEYS and rec["ok"] is True
+    assert rec["repo_head"] == H._git(env["work"], "rev-parse", "HEAD") and rec["out"] == str(env["run"] / "out")
+    assert rec["p4"] == {"free_bytes": 3_000_000_000, "w_remaining_bytes": 0, "budget_bytes": 3_000_000_000,
+                         "measured_on": str(env["run"])} and rec["git_config"] == S3.GIT_SAFE_VALUES
+    for kw in ({"free": 1_500_000_000}, {"w": 1_000_000_000}, {"step": "smoke"}, {"name": record.name},
+               {"ctx": _ctx(env, old_capacity=S3.old_capacity_problems)}):
+        before = sorted(p.name for p in env["run"].iterdir())
+        code, other = _precheck(env, git=git, **kw)
+        assert code == MON.EXIT_REFUSED
+        assert kw.get("name") or not other.exists()                    # 通らなければ何も書かない
+        assert sorted(p.name for p in env["run"].iterdir()) == before
+    assert getattr(git, "pushes", []) == [] and _tip(git) is None and not _intent(env["work"]).exists()
+
+
 def test_the_launcher_takes_the_marker_after_every_check_and_starts_the_monitor_once(launch_env) -> None:
     env = launch_env
-    assert _launch(env, _dry(env)) == 0
+    dry = _dry(env)
+    assert _launch(env, dry) == 0
     git = env["git"]
     assert len(env["calls"]) == 1 and git.pushes == [S3.LAUNCH_REF]
     ticket = env["calls"][0]["ticket"]
     assert ticket.ref == S3.LAUNCH_REF and ticket.commit == _tip(git)
+    assert ticket.marker == _marker_bytes(git, ticket.commit)          # 札のバイトを monitor に渡す
     assert "--no-execute" not in env["calls"][0]["argv"]
     head = H._git(env["work"], "rev-parse", "HEAD")
     approval_sha = _sha(env["work"] / APPROVAL_REL)
     assert S3.launch_problems(git, head, approval_sha, MONITOR_SHA, DIGEST, ticket.token) == []
-    marker = S3._blob_json(git, ticket.commit, "launch.json")
-    assert ticket.token not in json.dumps(marker)                    # 元の値は札に書かない
-    assert marker["dry_run_external_sha256"] == _sha(env["run"] / "dry" / "external.json")
-    assert marker["p4"]["free_bytes"] == 3_000_000_000 and marker["p4"]["budget_bytes"] == 3_000_000_000
+    marker = json.loads(ticket.marker)
+    assert ticket.token not in json.dumps(marker)                      # 元の値は札に書かない
+    assert marker["dry_run_external_sha256"] == _sha(dry / "external.json")
+    assert marker["precheck_sha256"] == _sha(env["pre"] / "precheck.json")
+    assert set(marker["p4"]) == {"commands2", "commands3b"} and marker["p4"]["commands3b"]["budget_bytes"] == 3 * 10 ** 9
     assert marker["git_config"] == S3.GIT_SAFE_VALUES and _intent(env["work"]).exists()
-    assert _launch(env, _dry(env, "dry2"), record="rec2") == MON.EXIT_LAUNCH_ATTEMPTED    # 同じ clone の二度目
+    assert _launch(env, _dry(env, "dry2"), record="rec2") == MON.EXIT_LAUNCH_ATTEMPTED    # 同じ clone の再試行
     assert len(env["calls"]) == 1 and git.pushes == [S3.LAUNCH_REF]                       # push もしない
 
 
-REFUSALS = ["no_dry_run", "dry_with_execute", "dry_touched_marker", "dry_other_head", "dry_tool_failed",
-            "dry_monitor_not_clean", "dry_leftover", "dry_monitor_exit", "dry_same_out", "record_exists",
-            "out_not_empty", "other_step", "preflight", "p4_free", "p4_budget", "run_dir_mode", "out_via_symlink",
-            "overlap", "approval_invalid", "canonical", "head_not_published", "git_config", "old_state"]
+REFUSALS = ["no_precheck", "precheck_other_out", "precheck_after_dry", "precheck_tampered_p4", "precheck_other_head",
+            "no_dry_run", "dry_with_execute", "dry_touched_marker", "dry_other_head", "dry_tool_failed",
+            "dry_stdout_category", "dry_stopped_processes", "dry_no_started_at", "dry_monitor_not_clean",
+            "dry_leftover", "dry_monitor_exit", "dry_same_out", "dry_sha_mismatch", "record_exists", "out_not_empty",
+            "other_step", "preflight", "p4_free", "p4_budget", "run_dir_mode", "out_via_symlink", "overlap",
+            "approval_invalid", "canonical", "head_not_published", "git_config", "old_state"]
 
 
 @pytest.mark.parametrize("why", REFUSALS)
@@ -495,12 +603,30 @@ def test_a_refusal_before_the_marker_pushes_nothing_and_starts_nothing(launch_en
     work, run = env["work"], env["run"]
     dry_change = {"dry_with_execute": {"command": MON.tool_command(work, "capacity2", run / "x", None, True)},
                   "dry_touched_marker": {"launch": {"ref": S3.LAUNCH_REF}}, "dry_other_head": {"repo_head": "0" * 40},
-                  "dry_tool_failed": {"exit_code": 3}, "dry_leftover": {"leftover_after_exit": 1},
+                  "dry_tool_failed": {"exit_code": 3}, "dry_stdout_category": {"tool_stdout_category": "empty"},
+                  "dry_stopped_processes": {"stopped_processes": 1}, "dry_no_started_at": {"started_at": None},
+                  "dry_leftover": {"leftover_after_exit": 1},
                   "dry_same_out": {"command": MON.tool_command(work, "capacity2", run / "out", None, False)}}
-    dry = None if why == "no_dry_run" else _dry(env, monitor_exit_clean=why != "dry_monitor_not_clean",
-                                                **dry_change.get(why, {}))
-    if why == "dry_monitor_exit":
+    dry = None
+    if why not in ("no_dry_run", "precheck_after_dry"):
+        dry = _dry(env, monitor_exit_clean=why != "dry_monitor_not_clean", precheck=why != "no_precheck",
+                   **dry_change.get(why, {}))
+    if why == "precheck_after_dry":                                     # commands 2 が dry run より後
+        dry = _dry(env, precheck=False)
+        env["pre"] = _precheck(env)[1]
+    elif why == "precheck_other_out":
+        env["pre"] = _precheck(env, out=run / "other_out")[1]
+    elif why == "precheck_tampered_p4":
+        path = env["pre"] / "precheck.json"
+        rec = json.loads(path.read_text(encoding="utf-8"))
+        path.write_text(json.dumps(rec | {"p4": rec["p4"] | {"free_bytes": 1, "budget_bytes": 1}}), encoding="utf-8")
+    elif why == "precheck_other_head":                                  # commands 2 の後に main が進んだ（記録の commit）
+        H._commit(work, {f"{S3.ATTEMPTS_REL}/note.json": "{}\n"}, "record after commands 2")
+        dry = _dry(env, "dry_h", precheck=False)
+    elif why == "dry_monitor_exit":
         kw["dry_exit"] = 3                                  # 道具は 0 でも監督は 3
+    elif why == "dry_sha_mismatch":
+        kw["dry_sha"] = "0" * 64                            # 直後に保存した値と違う（差し替え）
     elif why == "record_exists":
         (run / "rec").mkdir()
     elif why == "out_not_empty":
@@ -526,9 +652,12 @@ def test_a_refusal_before_the_marker_pushes_nothing_and_starts_nothing(launch_en
         H._commit_approval(env["repo"], "capacity2", H._approval(env["repo"], "capacity2") | {"capacity_exception": bad})
         dry = _dry(env, "dry_b")
     elif why == "canonical":
+        calls_to_canonical = []
+
         def wrong_origin(git):
+            calls_to_canonical.append(1)
             raise S3.AttemptRefused("origin の取得先か送り先が正本でない")
-        kw["ctx"] = H._ctx(work, local=env["repo"]["local"], canonical=wrong_origin)
+        kw["ctx"] = _ctx(env, canonical=wrong_origin)
     elif why == "head_not_published":
         H._git(work, "commit", "--quiet", "--allow-empty", "-m", "local only")
         dry = _dry(env, "dry_c")
@@ -538,22 +667,26 @@ def test_a_refusal_before_the_marker_pushes_nothing_and_starts_nothing(launch_en
                 return {"gc.auto": None, "maintenance.auto": "false", "core.fsmonitor": "false"}
         kw["git"] = Unsafe(work)
     elif why == "old_state":
-        kw["ctx"] = H._ctx(work, local=env["repo"]["local"], old_capacity=S3.old_capacity_problems)   # R2 がない
+        kw["ctx"] = _ctx(env, old_capacity=S3.old_capacity_problems)    # この一時の正本に R2 がない
     git = kw.get("git") or env.setdefault("git", Counting(work))
     kw["git"] = git
     assert _launch(env, dry, **kw) == MON.EXIT_REFUSED
     assert getattr(git, "pushes", []) == [] and env["calls"] == [] and _tip(git) is None
     assert not _intent(work).exists()                                  # 一回性を消費しない
+    if why == "canonical":
+        assert calls_to_canonical == [1]                               # 正本の照合まで届いて、その理由で止まった
 
 
 def test_an_existing_marker_is_not_taken_and_nothing_is_pushed(launch_env) -> None:
     env = launch_env
+    dry = _dry(env)
     other = S3.Git(env["work"])                                        # 先に誰かが取った（取り合いに負けた・残った札）
     head = H._git(env["work"], "rev-parse", "HEAD")
     c = other.commit_files({"launch.json": G._json_bytes(_payload(head, _sha(env["work"] / APPROVAL_REL)))}, head, "x")
     assert other.push_create(c, S3.LAUNCH_REF) == "created"
-    assert _launch(env, _dry(env)) == MON.EXIT_LAUNCH_NOT_TAKEN
+    assert _launch(env, dry) == MON.EXIT_LAUNCH_NOT_TAKEN
     assert getattr(env["git"], "pushes", []) == [] and env["calls"] == []   # 札があるのを見て push しない
+    assert _tip(other) == c                                            # 勝った側の札は変わらない
 
 
 def test_an_up_to_date_push_is_not_taken_as_created(launch_env) -> None:
@@ -570,8 +703,8 @@ def test_an_up_to_date_push_is_not_taken_as_created(launch_env) -> None:
 
 @pytest.mark.parametrize("fault", ["lost", "phantom", "crash", "monitor_refused"])
 def test_after_the_marker_nothing_is_retried(launch_env, fault) -> None:
-    """札の取得の成否不明・先端の不一致は 7、起動の後の途切れは例外、monitor の拒否は 8。どれも同じ clone の次の呼び出しは
-    push せずに 9 で止まり、別の clone は正本の札を見て 6（取得不明で札が見えないときは、運用で再挑戦しない）。"""
+    """札の取得の成否不明・先端の不一致は 7（案Ⅰで終える）、起動の後の途切れは例外、monitor は起動したが子の study3.py の前に
+    拒否したら 8。どれも同じ clone の次の呼び出しは push せずに 9、別の clone は正本の札を見て 6。"""
     class Lost(Counting):
         def push_create(self, commit, ref):
             self.pushes = [*getattr(self, "pushes", []), ref]
@@ -593,6 +726,7 @@ def test_after_the_marker_nothing_is_retried(launch_env, fault) -> None:
             _launch(env, _dry(env), git=git, monitor=crash)
     else:
         assert _launch(env, _dry(env), git=git, monitor=lambda ticket: MON.EXIT_REFUSED) == MON.EXIT_LAUNCH_CONSUMED
+        assert len(env["calls"]) == 1                                  # monitor は起動済み（子の study3.py の前に拒否）
     pushes, calls = list(git.pushes), len(env["calls"])
     assert _launch(env, _dry(env, "dry2"), git=git, record="rec2") == MON.EXIT_LAUNCH_ATTEMPTED
     assert git.pushes == pushes and len(env["calls"]) == calls
@@ -602,8 +736,9 @@ def test_after_the_marker_nothing_is_retried(launch_env, fault) -> None:
         local2 = env["repo"]["tmp"] / "local2"
         local2.mkdir()
         other = Counting(work2)
-        code = _launch(env, _dry({**env, "work": work2}, "dry3"), git=other, record="rec3", work=work2,
-                       ctx=H._ctx(work2, local=local2))
+        ctx2 = H._ctx(work2, local=local2)
+        dry3 = _dry(env, "dry3", work=work2, ctx=ctx2)
+        code = _launch(env, dry3, git=other, record="rec3", work=work2, ctx=ctx2)
         assert code == MON.EXIT_LAUNCH_NOT_TAKEN and getattr(other, "pushes", []) == [] and len(env["calls"]) == calls
 
 
@@ -619,8 +754,7 @@ def _with_old_state(env: dict) -> None:
 
 
 def _real_ctx(env: dict, **kw):
-    return H._ctx(env["work"], local=env["repo"]["local"], old_capacity=S3.old_capacity_problems,
-                  launch_check=S3.launch_problems, **kw)
+    return _ctx(env, old_capacity=S3.old_capacity_problems, launch_check=S3.launch_problems, **kw)
 
 
 def test_a_whole_capacity2_run_passes_both_real_checks_and_is_accepted(launch_env) -> None:
@@ -634,7 +768,7 @@ def test_a_whole_capacity2_run_passes_both_real_checks_and_is_accepted(launch_en
                                     _real_ctx(env, launch_token=ticket.token)))
         return 0
 
-    assert _launch(env, _dry(env), ctx=_real_ctx(env), monitor=monitor) == 0
+    assert _launch(env, _dry(env, ctx=_real_ctx(env)), ctx=_real_ctx(env), monitor=monitor) == 0
     assert [o.status for o in outcomes] == ["completed"]
     acc, _ = H._accept(env["repo"], "capacity2", out="run/out", commit=False)
     assert acc["outcome_class"] == "accepted_completed" and acc["checks"]["C3"] is True
@@ -646,13 +780,14 @@ def test_a_whole_run_with_a_mismatch_is_refused(launch_env, mismatch) -> None:
     env = launch_env
     _with_old_state(env)
     if mismatch == "missing_r2":                                       # 札の前：旧状態が合わない
+        dry = _dry(env, ctx=_real_ctx(env))
         (env["repo"]["local"] / Path(R2_REL).name).unlink()
-        assert _launch(env, _dry(env), ctx=_real_ctx(env)) == MON.EXIT_REFUSED
+        assert _launch(env, dry, ctx=_real_ctx(env)) == MON.EXIT_REFUSED
         assert getattr(env["git"], "pushes", []) == [] and env["calls"] == []
         return
     refused = []
 
-    def monitor(ticket):                   # 札の後：道具の側の照合で走らない（消費済み）
+    def monitor(ticket):                   # 札の後：道具の側の照合で走らない（消費済み。monitor は起動済み）
         ticket.consume()
         token = "ab" * 32 if mismatch == "other_token" else ticket.token
         if mismatch == "other_head":
@@ -665,29 +800,44 @@ def test_a_whole_run_with_a_mismatch_is_refused(launch_env, mismatch) -> None:
             return MON.EXIT_REFUSED
         return 0
 
-    assert _launch(env, _dry(env), ctx=_real_ctx(env), monitor=monitor) == MON.EXIT_LAUNCH_CONSUMED
+    assert _launch(env, _dry(env, ctx=_real_ctx(env)), ctx=_real_ctx(env), monitor=monitor) == MON.EXIT_LAUNCH_CONSUMED
     assert refused == [mismatch]
     refs = G.Git(env["work"]).remote_refs(S3.CLAIM_REF_PREFIX)
     assert not any(r.startswith(f"{S3.CLAIM_REF_PREFIX}/capacity2/") for r in refs)
 
 
-def test_the_dry_run_check_names_only_the_failed_points(mini) -> None:
-    env = {"work": mini["work"], "run": mini["tmp"]}
+def test_the_dry_run_check_judges_and_hashes_the_same_bytes(mini) -> None:
+    env = {"work": mini["work"], "run": mini["tmp"], "n": 0}
     kw = {"repo": mini["work"], "step": "capacity2", "head": mini["head"],
           "approval_sha256": _sha(mini["work"] / APPROVAL_REL), "monitor_sha256": MONITOR_SHA,
           "fixed_sha256": _sha(mini["work"] / MON.FIXED), "monitor_exit": 0, "launch_out": mini["tmp"] / "out"}
-    assert MON.dry_run_problems(_dry(env), **kw) == []
-    assert MON.dry_run_problems(mini["tmp"] / "none", **kw) == \
-        ["dry run の記録の場所か external.json が、実のディレクトリと通常のファイルでない"]
-    assert MON.dry_run_problems(_dry(env, "d2", launch={"x": 1}), **kw) == ["dry run が起動の札に触れている"]
-    assert MON.dry_run_problems(_dry(env, "d3", monitor_sha256="0" * 64), **kw) == \
+
+    def check(d: Path, **change) -> list[str]:
+        problems, sha, _ext = MON.dry_run_problems(d, **(kw | {"expected_sha256": _sha(d / "external.json")} | change))
+        assert sha is None or sha == _sha(d / "external.json")
+        return problems
+
+    assert check(_dry(env, precheck=False)) == []
+    assert MON.dry_run_problems(mini["tmp"] / "none", **kw, expected_sha256="0" * 64)[0] == \
+        ["dry run の記録の場所か external.json が、実のディレクトリと通常のファイルでない・読めない"]
+    d = _dry(env, "d1", precheck=False)
+    assert check(d, expected_sha256="0" * 64) == ["dry run の記録の SHA-256 が、直後に保存した値と違う"]
+    assert check(_dry(env, "d2", precheck=False, launch={"x": 1})) == ["dry run が起動の札に触れている"]
+    assert check(_dry(env, "d3", precheck=False, monitor_sha256="0" * 64)) == \
         ["dry run の HEAD・承認の記録・monitor・固定の設計が今と違う"]
     not_clean = ["dry run の監督の判定が clean でない（監督の終了の値 0・残り 0 でない）"]
-    assert MON.dry_run_problems(_dry(env, "d4", monitor_exit_clean=False), **kw) == not_clean
-    assert MON.dry_run_problems(_dry(env, "d5"), **(kw | {"monitor_exit": 3})) == not_clean
+    assert check(_dry(env, "d4", precheck=False, monitor_exit_clean=False)) == not_clean
+    assert check(_dry(env, "d5", precheck=False), monitor_exit=3) == not_clean
+    assert check(_dry(env, "d6", precheck=False, stopped_processes=1)) == not_clean
+    assert check(_dry(env, "d7", precheck=False, tool_stdout_category="json_status_completed")) == \
+        ["dry run の道具が起動して終了の値 0・決めた出力の区分で終わっていない"]
+    link = mini["tmp"] / "d8"
+    link.mkdir()
+    (link / "external.json").symlink_to(d / "external.json")          # 読む file は symlink でない通常のファイル
+    assert MON.dry_run_problems(link, **kw, expected_sha256=_sha(d / "external.json"))[1] is None
 
 
-# ---- §8：道具の git・OP1 の一時の場所・seed の照合の装置番号 -------------------------------------------------------
+# ---- §8：道具の git・OP1 の一時の場所・子の開始時の確かめ・seed の照合の装置番号 -------------------------------------
 
 def test_the_tool_git_stops_automatic_maintenance(mini) -> None:
     assert mini["git"].maintenance_problems() == [] and S3.git_config_of(mini["git"]) == S3.GIT_SAFE_VALUES
@@ -727,6 +877,10 @@ def test_the_contract_runner_checks_paths_before_any_probe(tmp_path, monkeypatch
     assert os.listdir(tmp) == []
     probes = []
     monkeypatch.setattr(RC.subprocess, "run", lambda *a, **k: probes.append(a) or SimpleNamespace(stdout=b""))
+    for o in (tmp / "basetemp-run", tmp, tmp / "x" / "y"):                       # --out が一時の場所と同じか、その中
+        problems, chosen = RC.temp_isolation_problems(o, work, roots)
+        assert any("--out" in p for p in problems) and chosen is None, o
+    assert RC.temp_isolation_problems(out, tmp / "repo", roots)[1] is None       # 作業木が一時の場所の中
     inside = Path(roots[0]) / "pytest-of-x" / "t"
     inside.mkdir(parents=True, mode=0o700)
     os.chmod(inside, 0o700)
@@ -749,26 +903,78 @@ def test_the_contract_runner_checks_paths_before_any_probe(tmp_path, monkeypatch
     assert probes == []                                                          # 不正な場所では一度も試さない
 
 
-def test_the_actual_children_get_the_temp_area_explicitly(repo) -> None:
+def test_the_contract_runner_refuses_an_out_inside_the_temp_area(repo, monkeypatch) -> None:
+    """--out が一時の場所の中（基底と同じ名）なら、試し・集める・札の前に止める（基底の初期化で記録を消さない）。"""
+    tmp = repo["tmp"] / "op1_tmp"
+    tmp.mkdir(mode=0o700)
+    os.chmod(tmp, 0o700)
+    monkeypatch.setenv("TMPDIR", str(tmp))
+    collected = []
+    kw = H._rc_kw(repo, collector=lambda root, paths, env, sealed: collected.append(1) or [])
+    kw.pop("temp_check")                                                         # 本物の道の判断
+    assert RC.main(H._rc_args(repo, tmp / "basetemp-run"), **kw) == RC.EXIT_REFUSED
+    assert collected == [] and os.listdir(tmp) == []
+    assert S3.contract_ref("study3_seeds", H.RUN_GO) not in G.Git(repo["work"]).remote_refs(S3.CLAIM_REF_PREFIX)
+
+
+def test_the_actual_children_get_the_temp_area_and_the_guard_explicitly(repo) -> None:
     seen = {}
 
     def collector(root, paths, env, sealed):
         seen["collect"] = env
-        return sorted(RC.EXPECTED_NAMES)
+        return H._fake_collect(sorted(RC.EXPECTED_NAMES))(root, paths, env, sealed)
 
     def runner(root, paths, env, sealed):
         seen["run"] = env
-        return {"returncode": 0, "junit_problem": None, "results": [[n, "passed"] for n in sorted(RC.EXPECTED_NAMES)]}
+        return H._fake_run(sorted(RC.EXPECTED_NAMES))(root, paths, env, sealed)
 
     kw = H._rc_kw(repo, runner=runner, collector=collector)
+    tmp = repo["rc_tmp"]
     assert RC.main(H._rc_args(repo, repo["tmp"] / "c"), **kw) == RC.EXIT_ALL_PASSED
-    tmp = H._rc_tmp(repo)
     for phase in ("collect", "run"):
         env = seen[phase]
+        base, status = RC.guard_paths(tmp, phase)
         assert env[RC.ENV_NAME] == RC.ENV_VALUE and env["TMPDIR"] == env["PYTEST_DEBUG_TEMPROOT"] == str(tmp)
-        assert env["PYTEST_ADDOPTS"] == f"--basetemp={tmp / ('basetemp-' + phase)}"
+        assert env["PYTEST_ADDOPTS"] == f"--basetemp={base}"
+        assert json.loads(env[RC.GUARD_ENV]) == {"tmpdir": str(tmp), "basetemp": str(base), "status": str(status),
+                                                 "phase": phase}
     summary = json.loads((repo["tmp"] / "c" / "public_summary.json").read_text(encoding="utf-8"))
     assert summary["git_config"] == S3.GIT_SAFE_VALUES and summary["child_temp"]["tmpdir"] == str(tmp)
+
+
+@pytest.mark.parametrize("when", ["collect_guard_missing", "collect_guard_failed", "collect_base_used",
+                                  "run_guard_missing", "run_base_used"])
+def test_the_contract_runner_needs_the_guard_of_each_actual_child(repo, when) -> None:
+    """実際の子の開始時の確かめの成否がない・偽、または基底が使う前からあるなら、集める段では札の前に止め、走らせる段では完全で
+    ない（封印した出力は読まない）。"""
+    names = sorted(RC.EXPECTED_NAMES)
+    ran = []
+
+    def collector(root, paths, env, sealed):
+        spec = json.loads(env[RC.GUARD_ENV])
+        if when == "collect_guard_failed":
+            Path(spec["status"]).write_text(json.dumps({"ok": False, "phase": "collect"}), encoding="utf-8")
+        elif when != "collect_guard_missing":
+            H._guard_ok(env)
+        if when == "run_base_used":
+            Path(spec["tmpdir"], "basetemp-run").mkdir()
+        return list(names)
+
+    def runner(root, paths, env, sealed):
+        ran.append(1)
+        if when != "run_guard_missing":
+            H._guard_ok(env)
+        return {"returncode": 0, "junit_problem": None, "results": [[n, "passed"] for n in names]}
+
+    kw = H._rc_kw(repo, runner=runner, collector=collector)
+    if when == "collect_base_used":
+        (repo["rc_tmp"] / "basetemp-collect").mkdir()
+    code = RC.main(H._rc_args(repo, repo["tmp"] / f"c-{when}"), **kw)
+    refs = G.Git(repo["work"]).remote_refs(f"{S3.CLAIM_REF_PREFIX}/contract")
+    if when.startswith("collect"):
+        assert code == RC.EXIT_REFUSED and ran == [] and S3.contract_ref("study3_seeds", H.RUN_GO) not in refs
+    else:
+        assert code == RC.EXIT_INCOMPLETE and ran == ([] if when == "run_base_used" else [1])
 
 
 def test_the_default_pytest_areas_are_listed_by_name(tmp_path) -> None:
@@ -784,23 +990,25 @@ def test_the_default_pytest_areas_are_listed_by_name(tmp_path) -> None:
 
 @pytest.mark.parametrize("when", ["area_after_collect", "tmpdir_after_collect", "area_after_run", "tmpdir_after_run"])
 def test_the_contract_runner_stops_or_marks_incomplete_when_the_temp_area_changes(repo, when) -> None:
-    tmp = H._rc_tmp(repo)
     ran = []
     states = iter([{"a": []}, {"a": ["pytest-1"] if when == "area_after_collect" else []},
                    {"a": []}, {"a": ["pytest-9"] if when == "area_after_run" else []}])
 
     def collector(root, paths, env, sealed):
+        H._guard_ok(env)
         if when == "tmpdir_after_collect":
-            os.chmod(tmp, 0o755)
+            os.chmod(env["TMPDIR"], 0o755)
         return sorted(RC.EXPECTED_NAMES)
 
     def runner(root, paths, env, sealed):
         ran.append(1)
+        H._guard_ok(env)
         if when == "tmpdir_after_run":
-            os.chmod(tmp, 0o755)
+            os.chmod(env["TMPDIR"], 0o755)
         return {"returncode": 0, "junit_problem": None, "results": [[n, "passed"] for n in sorted(RC.EXPECTED_NAMES)]}
 
     kw = H._rc_kw(repo, runner=runner, collector=collector) | {"default_areas": lambda: next(states)}
+    tmp = repo["rc_tmp"]
     code = RC.main(H._rc_args(repo, repo["tmp"] / f"c-{when}"), **kw)
     refs = G.Git(repo["work"]).remote_refs(f"{S3.CLAIM_REF_PREFIX}/contract")
     os.chmod(tmp, 0o700)
@@ -818,6 +1026,49 @@ def test_the_contract_runner_refuses_a_git_without_stopped_maintenance(repo) -> 
     kw = H._rc_kw(repo, git=Unsafe(repo["work"]))
     assert RC.main(H._rc_args(repo, repo["tmp"] / "c-git"), **kw) == RC.EXIT_REFUSED
     assert not (repo["tmp"] / "c-git").exists()                                  # 最初の fetch の前に止まる
+
+
+@pytest.mark.parametrize("case", ["ok", "no_guard", "tmpdir_differs", "base_exists", "base_outside", "base_differs",
+                                  "debug_root_differs", "status_exists"])
+def test_the_child_guard_checks_its_own_temp_area_before_collecting(tmp_path, monkeypatch, case) -> None:
+    """子の開始時の確かめ（tests/integration/conftest.py）を、子と同じ関数で呼ぶ。成否だけを書き、合わなければ 97 で止まる。"""
+    tmp = tmp_path / "t"
+    tmp.mkdir(mode=0o700)
+    base, status = tmp / "basetemp-run", tmp / "temp-guard-run.json"
+    spec = {"tmpdir": str(tmp), "basetemp": str(base), "status": str(status), "phase": "run"}
+    given = str(base)
+    monkeypatch.setattr(tempfile, "tempdir", None)                     # この process の一時の場所は、終わりに戻る
+    monkeypatch.setenv("TMPDIR", str(tmp))
+    monkeypatch.setenv("PYTEST_DEBUG_TEMPROOT", str(tmp))
+    monkeypatch.setenv(GUARD.GUARD_ENV, json.dumps(spec))
+    if case == "no_guard":
+        monkeypatch.delenv(GUARD.GUARD_ENV)
+    elif case == "tmpdir_differs":
+        other = tmp_path / "other"
+        other.mkdir()
+        monkeypatch.setenv("TMPDIR", str(other))
+    elif case == "base_exists":
+        base.mkdir()
+    elif case == "base_outside":
+        given = str(tmp_path / "elsewhere")
+        monkeypatch.setenv(GUARD.GUARD_ENV, json.dumps(spec | {"basetemp": given}))
+    elif case == "base_differs":
+        given = str(tmp / "basetemp-other")
+    elif case == "debug_root_differs":
+        monkeypatch.setenv("PYTEST_DEBUG_TEMPROOT", str(tmp_path))
+    elif case == "status_exists":
+        status.write_text(json.dumps({"ok": True, "phase": "run"}), encoding="utf-8")
+    config = SimpleNamespace(getoption=lambda name: given if name == "basetemp" else None)
+    if case in ("ok", "no_guard"):
+        assert GUARD.pytest_configure(config) is None
+        assert (json.loads(status.read_text(encoding="utf-8")) == {"ok": True, "phase": "run"}) if case == "ok" \
+            else not status.exists()
+        return
+    with pytest.raises(pytest.exit.Exception) as stopped:
+        GUARD.pytest_configure(config)
+    assert stopped.value.returncode == GUARD.GUARD_EXIT == 97
+    if case != "status_exists":
+        assert json.loads(status.read_text(encoding="utf-8")) == {"ok": False, "phase": "run"}
 
 
 def test_the_seed_recheck_compares_devices_with_the_containing_allowed_root(tmp_path, monkeypatch) -> None:

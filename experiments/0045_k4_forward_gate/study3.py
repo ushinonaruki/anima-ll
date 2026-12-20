@@ -35,6 +35,7 @@
 """
 
 import argparse
+import datetime
 import gzip
 import hashlib
 import importlib.util
@@ -90,8 +91,10 @@ TOOL_FILES = (f"{EXP_REL}/study3.py", f"{EXP_REL}/study3_measure.py", f"{EXP_REL
               f"{EXP_REL}/study3_analysis.py", f"{EXP_REL}/monitor_0045.py", f"{EXP_REL}/run_study3_contract.py",
               f"{EXP_REL}/seed_recheck_0045.py", f"{EXP_REL}/run_contract_seeds.py",
               f"{EXP_REL}/gate.py", f"{EXP_REL}/k4.py", "experiments/0042_as2b_rule_weight_transplant/measure.py",
-              "experiments/as2b_choice/as2b.py", "experiments/as1_closed_loop/as1.py")
+              "experiments/as2b_choice/as2b.py", "experiments/as1_closed_loop/as1.py",
+              "tests/integration/conftest.py")         # OP1・開発テストの子の pytest の一時の場所の確かめ（§8）
 MONITOR_REL = f"{EXP_REL}/monitor_0045.py"
+TEMP_GUARD_REL = "tests/integration/conftest.py"
 # 旧段 capacity は R2 があるので、今の拒否の規則のまま永久に走らない（変更文書 §5）。新しい段 capacity2 は一度だけ（§7）
 STEPS = ("capacity", "capacity2", "smoke", "main", "analysis")
 MEASURE_STEPS = ("capacity", "capacity2", "smoke", "main")
@@ -106,9 +109,15 @@ CLAIM_REF_FORM = re.compile(rf"^{re.escape(CLAIM_REF_PREFIX)}/({'|'.join(STEPS)}
 # 起動の札：GO・作業木・計算機に依らない一つだけの ref（名は変更文書の SHA-256）。共有の札（段/<事前登録の SHA-256>）とは別
 LAUNCH_REF = f"{CLAIM_REF_PREFIX}/launch/{AMENDMENT_SHA256}"
 LAUNCH_KEYS = {"experiment", "step", "prereg_sha256", "amendment_sha256", "approval_sha256", "monitor_sha256",
-               "repo_head", "token_sha256", "created_at", "dry_run_external_sha256", "p4", "git_config"}
-# monitor の external.json と受理の記録に写す起動の札の欄（これだけ）
-LAUNCH_RECORD_KEYS = {"ref", "commit", "verified", "token_sha256"}
+               "repo_head", "token_sha256", "created_at", "precheck_sha256", "dry_run_external_sha256", "p4",
+               "git_config"}
+# monitor の external.json と受理の記録に写す起動の札の欄（これだけ）。marker_sha256 は launch.json のバイトの SHA-256
+LAUNCH_RECORD_KEYS = {"ref", "commit", "verified", "token_sha256", "marker_sha256"}
+# 変更文書 §9.5 の P4（capacity2 の commands 2 と 3b の両時点）：実空き（--out の親の装置）と、実空き − W の残額
+P4_FREE_MIN_BYTES = 1_600_000_000
+P4_BUDGET_MIN_BYTES = 2_680_000_000
+P4_POINTS = ("commands2", "commands3b")
+P4_KEYS = {"free_bytes", "w_remaining_bytes", "budget_bytes", "measured_on"}
 # 実運用の入口（study3.py・monitor_0045.py の口）で走らせる段。旧段 capacity は R2 の有無に依らず永久に走らない（§5）
 RETIRED_STEPS = ("capacity",)
 LAUNCH_TOKEN_ENV = "ANIMA_0045_LAUNCH_TOKEN"              # monitor が子の study3.py にだけ渡す（記録しない）
@@ -420,30 +429,85 @@ def old_capacity_problems(git: Git, attempts_dir: Path, digest: str = PREREG_SHA
     return problems
 
 
-def launch_marker_problems(git: Git, *, head: str, approval_sha256: str, monitor_sha256: str, digest: str,
-                           token_sha256: str, commit: str | None = None) -> list[str]:
+def _is_int(x) -> bool:
+    return isinstance(x, int) and not isinstance(x, bool)
+
+
+def p4_problems(p4) -> list[str]:
+    """P4 の一時点の値（P4_KEYS）：整数・非負・budget ＝ free − W・両基準を満たす。満たさない点の名前を返す。"""
+    if not isinstance(p4, dict) or set(p4) != P4_KEYS:
+        return ["P4 の欄"]
+    free, w, budget = p4["free_bytes"], p4["w_remaining_bytes"], p4["budget_bytes"]
+    if not (_is_int(free) and _is_int(w) and _is_int(budget)) or free < 0 or w < 0 or budget != free - w:
+        return ["P4 の値の形（整数・非負・実空き − W の残額）"]
+    if not (isinstance(p4["measured_on"], str) and p4["measured_on"]):
+        return ["P4 を計った場所"]
+    if free < P4_FREE_MIN_BYTES or budget < P4_BUDGET_MIN_BYTES:
+        return ["P4 の基準（実空き 1,600,000,000 以上、実空き − W の残額 2,680,000,000 以上）を満たさない"]
+    return []
+
+
+def _aware_time(value) -> bool:
+    try:
+        return isinstance(value, str) and datetime.datetime.fromisoformat(value).tzinfo is not None
+    except ValueError:
+        return False
+
+
+def marker_field_problems(marker: dict) -> list[str]:
+    """起動の札の、照合の相手のない欄の形：作った時刻（時差つきの ISO 8601）、事前照合と dry run の記録の SHA-256（64 桁）、
+    P4 の両時点（commands 2・3b。p4_problems）、git の実効の値（GIT_SAFE_VALUES とちょうど同じ）。"""
+    problems = []
+    if not _aware_time(marker.get("created_at")):
+        problems.append("起動の札の作った時刻の形")
+    if not all(isinstance(marker.get(k), str) and re.fullmatch(r"[0-9a-f]{64}", marker[k])
+               for k in ("precheck_sha256", "dry_run_external_sha256", "token_sha256")):
+        problems.append("起動の札の SHA-256 の形")
+    p4 = marker.get("p4")
+    if not isinstance(p4, dict) or set(p4) != set(P4_POINTS):
+        problems.append("起動の札の P4 の時点")
+    else:
+        problems += [f"起動の札の {point} の {x}" for point in P4_POINTS for x in p4_problems(p4[point])]
+    if marker.get("git_config") != GIT_SAFE_VALUES:
+        problems.append("起動の札の git の実効の値")
+    return problems
+
+
+def launch_marker_problems(git: Git, *, commit, head: str, approval_sha256: str, monitor_sha256: str, digest: str,
+                           token_sha256: str, marker_sha256: str | None = None) -> list[str]:
     """変更文書 §7：正本の起動の札（LAUNCH_REF）の照合。道具の側（launch_problems）・monitor の起動の前（run）・受理の C3 が
-    この一つの関数を使う。札の先端（commit を渡したときは、それと同じこと）、木がちょうど [launch.json]、親がちょうど [head]、
-    欄がちょうど LAUNCH_KEYS、実験・段・事前登録・変更文書・承認の記録・monitor の SHA-256・HEAD・token の SHA-256 が今回のもの。
-    確かめられないものは問題として返す（失敗したら閉じる）。"""
+    この一つの関数を使う。commit は全桁（40 字）が必須で、正本の札の先端がそれとちょうど同じこと（道具の側は、自分で正本から
+    引いた先端を渡す）。木がちょうど [launch.json]、親がちょうど [head]、欄がちょうど LAUNCH_KEYS、実験・段・事前登録・変更文書・
+    承認の記録・monitor の SHA-256・HEAD・token の SHA-256 が今回のもの、ほかの欄の形（marker_field_problems）。marker_sha256 を
+    渡したときは、launch.json のバイトの SHA-256 がそれと同じこと（中身を読んだ同じバイトで計る）。確かめられないものは問題と
+    して返す（失敗したら閉じる）。"""
+    if not (isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{40}", commit)):
+        return ["起動の札の commit が全桁で渡されていない"]
     try:
         tip = git.remote_refs(CLAIM_REF_PREFIX).get(LAUNCH_REF)
     except (AttemptRefused, OSError, subprocess.SubprocessError):
         return ["正本の札の一覧を読めない"]
     if tip is None:
         return ["正本に起動の札がない"]
-    if commit is not None and tip != commit:
+    if tip != commit:
         return ["正本の起動の札の先端が、渡された札の commit と違う"]
     try:
-        tree, parents, marker = _tree(git, tip), _parents(git, tip), _blob_json(git, tip, "launch.json")
+        tree, parents = _tree(git, tip), _parents(git, tip)
+        res = git.run("cat-file", "blob", f"{tip}:launch.json")
+        raw = res.stdout if res.returncode == 0 else None
+        marker = json.loads(raw) if raw is not None else None
     except (AttemptRefused, OSError, subprocess.SubprocessError, ValueError):
         return ["起動の札の木・親・中身を読めない"]
     if tree != ["launch.json"] or parents != [head] or not isinstance(marker, dict) or set(marker) != LAUNCH_KEYS:
         return ["起動の札の木・親・欄が決めた形でない"]
+    if marker_sha256 is not None and hashlib.sha256(raw).hexdigest() != marker_sha256:
+        return ["起動の札のバイトが、照合した札と違う"]
     want = {"experiment": EXPERIMENT, "step": "capacity2", "prereg_sha256": digest, "amendment_sha256": AMENDMENT_SHA256,
             "approval_sha256": approval_sha256, "monitor_sha256": monitor_sha256, "repo_head": head,
             "token_sha256": token_sha256}
-    return [] if all(marker.get(k) == v for k, v in want.items()) else ["起動の札の中身が、今回の起動と合わない"]
+    if not all(marker.get(k) == v for k, v in want.items()):
+        return ["起動の札の中身が、今回の起動と合わない"]
+    return marker_field_problems(marker)
 
 
 def token_sha256(token: str) -> str:
@@ -457,8 +521,14 @@ def launch_problems(git: Git, head: str, approval_sha256: str, monitor_sha256: s
     承認の記録の monitor の SHA-256。札を読む前に fetch_claims で正本の札を手元に取っていること（prepare の順）。"""
     if not (isinstance(token, str) and re.fullmatch(r"[0-9a-f]{64}", token)):
         return ["起動の札の値が渡されていない（起動側を通さない直接の起動は走らない）"]
-    return launch_marker_problems(git, head=head, approval_sha256=approval_sha256, monitor_sha256=monitor_sha256,
-                                  digest=digest, token_sha256=token_sha256(token))
+    try:
+        tip = git.remote_refs(CLAIM_REF_PREFIX).get(LAUNCH_REF)      # 道具の側は、先端を自分で正本から引く
+    except (AttemptRefused, OSError, subprocess.SubprocessError):
+        return ["正本の札の一覧を読めない"]
+    if tip is None:
+        return ["正本に起動の札がない"]
+    return launch_marker_problems(git, commit=tip, head=head, approval_sha256=approval_sha256,
+                                  monitor_sha256=monitor_sha256, digest=digest, token_sha256=token_sha256(token))
 
 
 def capacity_exception_problems(approval: dict) -> list[str]:

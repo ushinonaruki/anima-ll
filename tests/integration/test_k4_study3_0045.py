@@ -31,6 +31,7 @@ import signal
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
@@ -707,9 +708,10 @@ def _ctx(work: Path, tools=None, *, measure=None, local: Path | None = None, **k
     kw.setdefault("gate_pass", lambda git, prereg: [])
     kw.setdefault("old_capacity", lambda git, attempts_dir: [])        # 旧容量の状態の照合（§5）は専用のテストで確かめる
     kw.setdefault("launch_check", lambda git, head, approval_sha, monitor_sha, digest, token: [])   # 起動の札（§7）も同じ
+    kw.setdefault("canonical", lambda git: None)                    # 正本の照合を差し替えるテストは、ここに渡す
     tools = tools or fake_tools()
     return S3.Context(git=S3.Git(work), root=work, attempts_dir=local or work.parent / "local_attempts",
-                      canonical=lambda git: None, load_tools=lambda root: tools,
+                      load_tools=lambda root: tools,
                       measure=measure or (lambda t, seed, plan: {"seed": seed, "fake": True}), **kw)
 
 
@@ -726,17 +728,25 @@ def _launch_marker(repo, head: str, approval_sha: str, monitor_sha: str) -> dict
     git = S3.Git(repo["work"])
     tip = S3.G._remote_tip(git, S3.LAUNCH_REF)
     if tip is None:
-        payload = {"experiment": S3.EXPERIMENT, "step": "capacity2", "prereg_sha256": S3.PREREG_SHA256,
-                   "amendment_sha256": S3.AMENDMENT_SHA256, "approval_sha256": approval_sha,
-                   "monitor_sha256": monitor_sha, "repo_head": head,
-                   "token_sha256": hashlib.sha256(LAUNCH_TOKEN.encode("ascii")).hexdigest(),
-                   "created_at": "2026-01-01T00:00:00+00:00", "dry_run_external_sha256": "0" * 64,
-                   "p4": {"free_bytes": 3 * 10 ** 9, "w_remaining_bytes": 0, "budget_bytes": 3 * 10 ** 9,
-                          "measured_on": "テストの版"}, "git_config": dict(S3.GIT_SAFE_VALUES)}
+        payload = marker_payload(head, approval_sha, monitor_sha)
         tip = git.commit_files({"launch.json": S3.G._json_bytes(payload)}, head, "launch (test)")
         assert git.push_create(tip, S3.LAUNCH_REF) == "created"
-    marker = S3._blob_json(git, tip, "launch.json")
-    return {"ref": S3.LAUNCH_REF, "commit": tip, "verified": True, "token_sha256": marker["token_sha256"]}
+    raw = git.out_bytes("cat-file", "blob", f"{tip}:launch.json")
+    return {"ref": S3.LAUNCH_REF, "commit": tip, "verified": True, "token_sha256": json.loads(raw)["token_sha256"],
+            "marker_sha256": hashlib.sha256(raw).hexdigest()}
+
+
+TEST_P4 = {"free_bytes": 3 * 10 ** 9, "w_remaining_bytes": 0, "budget_bytes": 3 * 10 ** 9, "measured_on": "テストの版"}
+
+
+def marker_payload(head: str, approval_sha: str, monitor_sha: str, *, token: str = LAUNCH_TOKEN, **change) -> dict:
+    """手で作った起動の札の launch.json（S3.marker_field_problems の形を満たす値）。"""
+    return {"experiment": S3.EXPERIMENT, "step": "capacity2", "prereg_sha256": S3.PREREG_SHA256,
+            "amendment_sha256": S3.AMENDMENT_SHA256, "approval_sha256": approval_sha, "monitor_sha256": monitor_sha,
+            "repo_head": head, "token_sha256": hashlib.sha256(token.encode("ascii")).hexdigest(),
+            "created_at": "2026-01-01T00:00:00+00:00", "precheck_sha256": "1" * 64, "dry_run_external_sha256": "2" * 64,
+            "p4": {"commands2": dict(TEST_P4), "commands3b": dict(TEST_P4)},
+            "git_config": dict(S3.GIT_SAFE_VALUES)} | change
 
 
 def _external(repo, step: str, out: Path, record: Path, inp: Path | None, **change) -> dict:
@@ -2197,14 +2207,17 @@ def test_the_contract_runner_expects_the_names_of_the_seed_module(tmp_path) -> N
     assert len(RC.EXPECTED_NAMES) == RC.EXPECTED_COUNT == 53
     inner = tmp_path / "inner_tmp"                           # 子の pytest の一時の場所を、このテストの一時の場所の中に限る
     inner.mkdir(mode=0o700)
+    guard = {"tmpdir": str(inner), "basetemp": str(inner / "basetemp"), "status": str(inner / "guard.json"),
+             "phase": "inner"}                                # 子の開始時の確かめ（tests/integration/conftest.py）
     env = {k: os.environ[k] for k in ("PATH", "HOME") if k in os.environ} | {
         "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", "PYTHONDONTWRITEBYTECODE": "1", RC.ENV_NAME: RC.ENV_VALUE,
-        "TMPDIR": str(inner), "PYTEST_DEBUG_TEMPROOT": str(inner)}
+        "TMPDIR": str(inner), "PYTEST_DEBUG_TEMPROOT": str(inner), RC.GUARD_ENV: json.dumps(guard)}
     res = subprocess.run([sys.executable, "-I", "-B", "-m", "pytest", "-q", "-p", "no:cacheprovider", "--rootdir", str(ROOT),
                           "-c", str(ROOT / "pyproject.toml"), f"--basetemp={inner / 'basetemp'}", "--collect-only",
                           RC.SEED_MODULE],
                          cwd=ROOT, env=env, capture_output=True, text=True, timeout=600)
     assert res.returncode == 0
+    assert json.loads((inner / "guard.json").read_text(encoding="utf-8")) == {"ok": True, "phase": "inner"}
     nodes = [line.strip() for line in res.stdout.splitlines() if "::" in line and not line.startswith(" ")]
     assert {R_node(n) for n in nodes} == RC.EXPECTED_NAMES
 
@@ -2232,20 +2245,41 @@ RUN_GO = "https://github.com/ushinonaruki/anima-ll/pull/999#pullrequestreview-24
 
 
 def _rc_tmp(repo) -> Path:
-    """契約の口の子に渡す、手で作った専用の一時の場所（0700）。道の判断と子の確かめは専用のテストで確かめる。"""
-    tmp = repo["tmp"] / "rc_tmp"
-    tmp.mkdir(mode=0o700, exist_ok=True)
+    """契約の口の子に渡す、手で作った回ごとの新しい専用の一時の場所（0700）。repo["rc_tmp"] に最後のものを置く。道の判断と
+    子の確かめは専用のテストで確かめる。"""
+    repo["rc_n"] = repo.get("rc_n", 0) + 1
+    tmp = repo["tmp"] / f"rc_tmp{repo['rc_n']}"
+    tmp.mkdir(mode=0o700)
     os.chmod(tmp, 0o700)
+    repo["rc_tmp"] = tmp
     return tmp
+
+
+def _guard_ok(env: dict) -> None:
+    """偽の子（集める・走らせる）が、本物の子の開始時の確かめ（tests/integration/conftest.py）と同じ形で成否を書く。"""
+    spec = json.loads(env[RC.GUARD_ENV])
+    Path(spec["status"]).write_text(json.dumps({"ok": True, "phase": spec["phase"]}), encoding="utf-8")
+
+
+def _fake_run(names) -> Callable:
+    def runner(root, paths, env, sealed):
+        _guard_ok(env)
+        return {"returncode": 0, "junit_problem": None, "results": [[n, "passed"] for n in names]}
+    return runner
+
+
+def _fake_collect(names) -> Callable:
+    def collector(root, paths, env, sealed):
+        _guard_ok(env)
+        return list(names)
+    return collector
 
 
 def _rc_kw(repo, runner=None, collector=None, git=None, names=None) -> dict:
     names = sorted(RC.EXPECTED_NAMES) if names is None else names
     tmp = _rc_tmp(repo)
     return {"git": git or S3.Git(repo["work"]), "canonical": lambda g: None, "seed_scan": lambda g, a, b: [],
-            "runner": runner or (lambda root, paths, env, sealed: {"returncode": 0, "junit_problem": None,
-                                                                   "results": [[n, "passed"] for n in names]}),
-            "collector": collector or (lambda root, paths, env, sealed: list(names)),
+            "runner": runner or _fake_run(names), "collector": collector or _fake_collect(names),
             "temp_check": lambda out, root: ([], tmp), "default_areas": dict}    # 一時の場所の確かめは専用のテストで
 
 
@@ -2324,7 +2358,8 @@ def test_a_lost_claim_push_is_unconfirmed_and_does_not_run(repo, capsys) -> None
 
 def test_the_suite_is_run_once_per_go_and_recorded_on_its_own_claim(repo, capsys) -> None:
     def runner(root, paths, env, sealed):
-        assert paths == list(S3.CONTRACT_SUITE) and env == RC.child_temp_env(_rc_tmp(repo), "run")   # 一時の場所だけ
+        assert paths == list(S3.CONTRACT_SUITE) and env == RC.child_temp_env(repo["rc_tmp"], "run")   # 一時の場所だけ
+        _guard_ok(env)
         return {"returncode": 0, "junit_problem": None, "results": [[n, "passed"] for n in SUITE_NAMES]}
     kw = _rc_kw(repo, runner=runner, names=SUITE_NAMES)
     assert RC.main(_rc_args(repo, repo["tmp"] / "s", RUN_GO, "--suite"), **kw) == RC.EXIT_ALL_PASSED
