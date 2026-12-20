@@ -628,6 +628,110 @@ def test_commands_2_refuses_a_record_place_overlapping_the_tree_or_the_out(launc
     assert getattr(git, "pushes", []) == [] and _tip(git) is None and not _intent(work).exists()
 
 
+def _linked(env: dict) -> tuple[Path, Path, Path]:
+    """テスト用の一時の正本の clone に、リンクされた作業木を一つ足す（`git worktree add --detach`。実際の割当先や主の clone は
+    使わない）。作業木の直下の `.git` はファイルで、作業木固有の管理の場所（clone の `.git/worktrees/<id>`）と共通の管理の場所
+    （clone の `.git`）は作業木の外にある。(作業木, 作業木固有の管理の場所, 共通の管理の場所)。"""
+    linked = env["repo"]["tmp"] / "linked"
+    H._git(env["work"], "worktree", "add", "--quiet", "--detach", str(linked), "HEAD")
+    own = Path(H._git(linked, "rev-parse", "--absolute-git-dir"))
+    common = Path(H._git(linked, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    assert (linked / ".git").is_file() and os.path.realpath(common) == os.path.realpath(env["work"] / ".git")
+    assert own.parent == common / "worktrees" and linked not in own.parents and linked not in common.parents
+    return linked, own, common
+
+
+class AnswerGit(Counting):
+    """rev-parse の一つの問いにだけ、手で置いた答えを返す git（answer が None なら終了の値 128、ほかは終了の値 0 でその出力）。"""
+
+    def __init__(self, repo, flag: str, answer: bytes | None):
+        super().__init__(repo)
+        self.flag, self.answer = flag, answer
+
+    def run(self, *args, **kw):
+        if args[:1] == ("rev-parse",) and self.flag in args:
+            return SimpleNamespace(returncode=128 if self.answer is None else 0, stdout=self.answer or b"", stderr=b"")
+        return super().run(*args, **kw)
+
+
+LINKED_PRECHECK = ["record_in_the_own_git_dir", "record_in_the_common_git_dir", "record_at_the_intent_path",
+                   "out_in_the_common_git_dir", "own_git_dir_unresolvable", "common_git_dir_unresolvable",
+                   "common_git_dir_relative", "an_outside_record_passes"]
+
+
+@pytest.mark.parametrize("case", LINKED_PRECHECK)
+def test_commands_2_in_a_linked_worktree_keeps_off_its_outside_git_dirs(launch_env, case, capsys) -> None:
+    """リンクされた作業木では、git の管理の場所（作業木固有・共通）が作業木の外にある。commands 2 は、記録の場所と本実行の
+    --out が、そのどちらとも重ならないことを作る前に確かめ、解決できない・絶対の道でないなら止める。試みの印と同じ道の記録の
+    場所も拒む（作られた場所で、まだ試みていない launch が 9 にならない）。外の普通の記録の場所は通る。"""
+    env = launch_env
+    linked, own, common = _linked(env)
+    run, intent = env["run"], own / MON.LAUNCH_INTENT_NAME
+    record, out, git = run / "pre_linked", run / "out", Counting(linked)
+    if case == "record_in_the_own_git_dir":
+        record = own / "pre"
+    elif case == "record_in_the_common_git_dir":
+        record = common / "pre"
+    elif case == "record_at_the_intent_path":
+        record = intent
+    elif case == "out_in_the_common_git_dir":
+        out = common / "out_in_git"
+    elif case != "an_outside_record_passes":
+        flag = "--absolute-git-dir" if case.startswith("own") else "--git-common-dir"
+        git = AnswerGit(linked, flag, b".git\n" if case.endswith("relative") else None)
+    capsys.readouterr()
+    code, _ = _precheck(env, git=git, out=out, record=record, work=linked)
+    if case == "an_outside_record_passes":
+        rec = json.loads((record / "precheck.json").read_text(encoding="utf-8"))
+        assert code == 0 and rec["p4"]["measured_on"] == str(run) and env["pre_shas"][record]
+    else:
+        want = "確かめられない" if case.endswith(("unresolvable", "relative")) else "と等しいか、どちら向きにでも包含する"
+        assert code == MON.EXIT_REFUSED and want in capsys.readouterr().err
+        assert not os.path.lexists(record) and not os.path.lexists(out)          # 記録の場所も --out も作らない
+    assert not os.path.lexists(intent) and getattr(git, "pushes", []) == [] and _tip(git) is None
+
+
+LINKED_LAUNCH = ["record_in_the_own_git_dir", "record_at_the_intent_path", "out_in_the_common_git_dir",
+                 "precheck_record_in_the_common_git_dir", "dry_record_in_the_own_git_dir", "common_git_dir_unresolvable",
+                 "passes_and_marks_only_this_worktree"]
+
+
+@pytest.mark.parametrize("case", LINKED_LAUNCH)
+def test_the_launcher_in_a_linked_worktree_keeps_off_its_outside_git_dirs(launch_env, case, capsys) -> None:
+    """launch は、--out・--record・dry run と commands 2 の記録が、作業木の外の git の管理の場所（作業木固有・共通）と重なれば、
+    試みの印も札も作らずに 2（push・monitor とも 0 回）。解決できなければ 2。通る場合の試みの印は作業木固有の管理の場所に
+    できるので、同じ clone の別の作業木からの呼び出しは 9 ではなく、正本の札を見て 6（push しない。再挑戦しないのは運用）。"""
+    env = launch_env
+    linked, own, common = _linked(env)
+    ctx = _ctx(env, linked)
+    dry = _dry(env, work=linked, ctx=ctx)                              # commands 2 と dry run（作業木の外の走らせる場所）
+    git = AnswerGit(linked, "--git-common-dir", None) if case == "common_git_dir_unresolvable" else Counting(linked)
+    kw, intent = {"git": git, "work": linked, "ctx": ctx}, own / MON.LAUNCH_INTENT_NAME
+    if case == "record_in_the_own_git_dir":
+        kw["record"] = str(own / "rec")
+    elif case == "record_at_the_intent_path":
+        kw["record"] = str(intent)
+    elif case == "out_in_the_common_git_dir":
+        kw["out"] = common / "out_in_git"
+    elif case == "precheck_record_in_the_common_git_dir":
+        kw["pre"] = common / "pre_in_git"
+    elif case == "dry_record_in_the_own_git_dir":
+        dry = own / "dry_in_git"
+    capsys.readouterr()
+    code = _launch(env, dry, **kw)
+    if case == "passes_and_marks_only_this_worktree":
+        assert code == 0 and len(env["calls"]) == 1 and git.pushes == [S3.LAUNCH_REF]
+        assert intent.is_file() and not _intent(env["work"]).exists()   # 印は作業木固有（主の作業木の管理の場所にはない）
+        other = Counting(env["work"])
+        assert _launch(env, _dry(env, "dry_main"), git=other, record="rec_main") == MON.EXIT_LAUNCH_NOT_TAKEN
+        assert getattr(other, "pushes", []) == [] and len(env["calls"]) == 1
+        return
+    want = "確かめられない" if case == "common_git_dir_unresolvable" else "と等しいか、どちら向きにでも包含する"
+    assert code == MON.EXIT_REFUSED and want in capsys.readouterr().err
+    assert getattr(git, "pushes", []) == [] and env["calls"] == [] and _tip(git) is None
+    assert not any(os.path.lexists(p) for p in (intent, own / "rec", common / "out_in_git"))
+
+
 def test_the_launcher_takes_the_marker_after_every_check_and_starts_the_monitor_once(launch_env) -> None:
     env = launch_env
     dry = _dry(env)

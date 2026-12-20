@@ -1171,6 +1171,36 @@ def _overlaps(a: Path, b: Path) -> bool:
     return False
 
 
+def git_roots(git, repo: Path) -> dict[str, Path] | None:
+    """守る根：作業木、作業木固有の git の管理の場所（`rev-parse --absolute-git-dir`）、共通の git の管理の場所
+    （`rev-parse --path-format=absolute --git-common-dir`）。リンクされた作業木では、後の二つは作業木の外（主の `.git/worktrees/<id>`
+    と主の `.git`）にある。git は保守を止める指定つきの道具の Git。終了の値が 0 でない・出力が一行の絶対の道でない・実の
+    ディレクトリでないなら None（確かめられない）。"""
+    roots = {"作業木": repo}
+    for name, args in (("作業木固有の git の管理の場所", ("rev-parse", "--absolute-git-dir")),
+                       ("共通の git の管理の場所", ("rev-parse", "--path-format=absolute", "--git-common-dir"))):
+        try:
+            res = git.run(*args)
+            text = res.stdout.decode("utf-8") if res.returncode == 0 and isinstance(res.stdout, bytes) else ""
+        except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+            return None
+        line = text.removesuffix("\n")
+        if not line or "\n" in line or not os.path.isabs(line) or not os.path.isdir(line) or os.path.islink(line):
+            return None
+        roots[name] = Path(line)
+    return roots
+
+
+def git_root_problems(git, repo: Path, places: dict[str, Path]) -> list[str]:
+    """記録の場所・出力の場所のそれぞれが、守る根（git_roots）のそれぞれと等しくなく、どちら向きにも包含しないこと（_overlaps）。
+    根どうしは比べない（通常の clone では作業木が git の管理の場所を含む）。根を確かめられなければ、それを問題として返す。"""
+    roots = git_roots(git, repo)
+    if roots is None:
+        return ["作業木の git の管理の場所（作業木固有・共通）を確かめられない"]
+    return [f"{name} が{root_name}と等しいか、どちら向きにでも包含する"
+            for name, place in places.items() for root_name, root in roots.items() if _overlaps(place, root)]
+
+
 def _intent_path(git) -> Path:
     return Path(git.out("rev-parse", "--absolute-git-dir")) / LAUNCH_INTENT_NAME
 
@@ -1219,8 +1249,9 @@ def precheck(argv: list[str] | None = None, *, tool=None, git=None, context=None
              fixed: dict | None = None) -> int:
     """commands 2（dry run の前）：`monitor_0045.py precheck --repo … --step capacity2 --approval … --out <本実行の --out>
     --w-remaining <W の残額> --record <ない場所>`。道具の照合（study3.prepare の for_launch）と P4（commands 2 の時点）を行い、
-    通ったときだけ --record/precheck.json（PRECHECK_KEYS）を「ないときだけ」書く。--record は、書く前に、clone（作業木）とも
-    本実行の --out とも等しくなく、どちら向きにも包含しないことを確かめる。札・正本・seed に触れない。終了の値 0 ＝ 書いた、
+    通ったときだけ --record/precheck.json（PRECHECK_KEYS）を「ないときだけ」書く。--record は、作る前に、本実行の --out と、
+    守る根（作業木・作業木固有の git の管理の場所・共通の git の管理の場所。git_roots）のどれとも等しくなく、どちら向きにも包含
+    しないことを確かめる。--out も守る根と重ならないこと。根を確かめられなければ通らない。札・正本・seed に触れない。終了の値 0 ＝ 書いた、
     2 ＝ 通らない（何も書かない）。書いた precheck.json の SHA-256 は、手順で直後に保存し、launch の --precheck-sha256 に渡す。
     標準出力には何も出さない。キーワードの引数は契約テストのためだけ。"""
     try:
@@ -1230,9 +1261,11 @@ def precheck(argv: list[str] | None = None, *, tool=None, git=None, context=None
         record = Path(os.path.abspath(c.args.record))
         if os.path.lexists(record) or os.path.realpath(record.parent) != str(record.parent):
             raise ValueError("--record が既にあるか、親が別名を含む")
-        for name, place in (("clone（作業木）", c.repo), ("本実行の --out", c.out)):
-            if _overlaps(record, place):
-                raise ValueError(f"--record が{name}と等しいか、どちら向きにでも包含する")
+        if _overlaps(record, c.out):
+            raise ValueError("--record が本実行の --out と等しいか、どちら向きにでも包含する")
+        problems = git_root_problems(c.git, c.repo, {"--record": record, "本実行の --out": c.out})
+        if problems:
+            raise ValueError(problems[0])
         rec = {"experiment": c.S3.EXPERIMENT, "step": c.args.step, "prereg_sha256": c.S3.PREREG_SHA256,
                "amendment_sha256": c.S3.AMENDMENT_SHA256, "repo_head": c.prep.head,
                "approval_sha256": c.prep.approval_sha256, "monitor_sha256": c.monitor_sha, "fixed_sha256": c.fixed_sha,
@@ -1254,17 +1287,19 @@ def launch(argv: list[str] | None = None, *, tool=None, git=None, cgroup: dict |
 
     手順：commands 2（`precheck`。dry run の前）→ 直後にその precheck.json の SHA-256 を保存 → dry run（計測の口に
     --no-execute。commands 3）→ 直後にその external.json の SHA-256 を保存 → `launch`（commands 3b と札）。
-    0. この clone の試みの印：--repo を安全に確かめられる（絶対の道で別名を含まない）なら、ほかのどの確かめよりも先に見る。印が
+    0. この作業木の試みの印：--repo を安全に確かめられる（絶対の道で別名を含まない）なら、ほかのどの確かめよりも先に見る。印が
        あれば 9（push も monitor の起動もしない）。先の呼び出しの monitor が作った --record や --out の中身が残っていて、引数が
-       同じでも、2 より 9 を優先する
+       同じでも、2 より 9 を優先する。印は作業木固有の git の管理の場所に置くので、9 が機械的に止めるのは同じ作業木からの
+       再呼び出しだけ。別の作業木・clone・計算機からも再挑戦しないことは運用で守る（正本に札が見えれば 6）
     1. 札を取る前の確かめ（どれかに当たれば、札を取らずに 2。2 は「この呼び出しは札の取得に進まなかった」ことだけを表し、先の
        呼び出しの消費・成否不明を覆さない。push も monitor の起動もしない）：段・承認の記録の道、--out・--record・
        --dry-run-record・--precheck-record の綴りと重なり、道具の git の自動の保守の停止（最初の fetch の前）、commands 3b に
-       当たる道具の照合の再実行（study3.prepare の for_launch）と承認の記録・monitor、P4（3b の時点）、commands 2 の記録（一度だけ
-       読み、そのバイトの SHA-256 が --precheck-sha256 と同じ。同じ HEAD・承認の記録・monitor・固定の設計・--out、P4 とその計った
-       場所が --out の親、dry run より前の時刻）、dry run の記録（一度だけ読み、そのバイトの SHA-256 が --dry-run-sha256 と同じ）、
+       当たる道具の照合の再実行（study3.prepare の for_launch）と承認の記録・monitor、その四つの場所と守る根（作業木・作業木
+       固有と共通の git の管理の場所。作業木の外にあってもよい。git_roots）の重なり（根を確かめられなければ 2）、P4（3b の
+       時点）、commands 2 の記録（一度だけ読み、そのバイトの SHA-256 が --precheck-sha256 と同じ。同じ HEAD・承認の記録・
+       monitor・固定の設計・--out、P4 とその計った場所が --out の親、dry run より前の時刻）、dry run の記録（一度だけ読み、そのバイトの SHA-256 が --dry-run-sha256 と同じ）、
        正本と HEAD の再照合、正本に起動の札がない、走らせる場所、起動の前の資源
-    2. この clone の git の管理の場所に試みの印を、ないときだけ作る（あれば 9）
+    2. この作業木の作業木固有の git の管理の場所に試みの印を、ないときだけ作る（あれば 9）
     3. 正本に一度きりの起動の札（LAUNCH_REF）を作成だけ（push --force-with-lease=<ref>:）で作る。既にある・変化なし・
        拒まれた・取り合いに負けたは 6、成否不明・正本の先端が今回の commit と確かめられないは 7。どちらも起動しない
     4. 今回作ったと確かめたときだけ、同じプロセスで本実行用の monitor（計測の口）を一度起動し、一度だけ使える札（launch.json の
@@ -1310,6 +1345,10 @@ def launch(argv: list[str] | None = None, *, tool=None, git=None, cgroup: dict |
         c = _tool_precheck(argv, description="0045 ③ capacity2 の本実行の起動側（commands 3b と起動の札）", extra_args=extra,
                            tool=tool, git=git, context=context, fixed=fixed, free_bytes=free_bytes)   # commands 3b・P4
         S3, git, head, approval_sha = c.S3, c.git, c.prep.head, c.prep.approval_sha256
+        problems = git_root_problems(git, repo, {"--out": out, "--record": record, "--dry-run-record": dry,
+                                                 "--precheck-record": prec})        # 作業木の外の git の管理の場所を含む
+        if problems:
+            raise ValueError(problems[0])
         problems, prec_sha, prec_rec = precheck_problems(prec, S3=S3, step=c.args.step, head=head,
                                                          approval_sha256=approval_sha, monitor_sha256=c.monitor_sha,
                                                          fixed_sha256=c.fixed_sha, out=out,
