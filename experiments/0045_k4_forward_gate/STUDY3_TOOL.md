@@ -1,7 +1,8 @@
 # 実験 0045 ③ の道具（容量の試験・盲検の smoke・本番・解析）
 
 - **位置づけ**：③（両方の世界の統合の研究）の道具と契約テスト。ChatGPT さんの許可（2026-12-14、#227 の統合の後）による
-- **この PR では走らせない**：脳・seed を一度も動かしていない。走らせたのは seed を使わないテストだけ
+- **#228 の PR では走らせない**：脳・seed を一度も動かしていない。走らせたのは seed を使わないテストだけ（その後の版ごとの
+  テストの実施状況は §11.1）
 - **固定したもの**：`fixed_before_gate.json` v0.2、`gate_declaration.json` v0.2、事前登録 `study3_preregistration.json` v0.2
   （SHA-256 `9f18939a…f642`）、設計図、既存の道具（`gate.py`・`k4.py`・`run_contract_seeds.py`、0042 の `measure.py`、
   AS2b・AS1 の道具）は変えない。新しいファイルだけを足した
@@ -182,7 +183,7 @@ python -I experiments/0045_k4_forward_gate/monitor_0045.py accept --repo <clone>
 
 | 組 | 何を | 確かめ（study3.py の `contract_problems`） |
 | --- | --- | --- |
-| ① `suite` | 既存の AS1・AS2b・0039〜0042 の契約テスト（**旧い技術用の合成の seed を使い、脳を作って走らせる**）と、関門と ③ の seed を使わないテスト（`CONTRACT_SUITE` の 8 ファイル） | ②と同じ形（下）。対象は 8 ファイル、名前は走らせる前に集めた集合 |
+| ① `suite` | 既存の AS1・AS2b・0039〜0042 の契約テスト（**旧い技術用の合成の seed を使い、脳を作って走らせる**）と、関門と ③ の seed を使わないテスト。**旧い組①は 8 ファイル**（#228 で決めた `CONTRACT_SUITE`。旧い組①の実行はこの 8 つ）。§11 で `test_k4_study3_capacity2_0045.py` を足し、**今の `CONTRACT_SUITE` は 9 ファイル**（`study3.py` の `CONTRACT_SUITE`） | ②と同じ形（下）。対象は今の 9 ファイル、名前は走らせる前に集めた集合 |
 | ② `study3_seeds` | ③ の合成の seed 53 件 | GO の URL と結果の受理の審査の URL（形だけ。真正は審査の側が確かめる）。正本の契約の札（組と GO の URL の SHA-256）の先端が記録の結果の commit、結果の木が `[claim.json, result.json]`・札の木が `[claim.json]`・札の blob が両方で同じ、札の親が走らせた commit（main の祖先）。札の欄（組・GO・commit・対象・走らせる前に集めた名前の SHA-256 と数）。結果が決めた命令・対象と SHA-256・完全・全件 passed・終了の値 0・問題なし・前後の同一性。名前ごとの結末に重複・余分がなく、すべて passed、数と SHA-256 が札の集めた名前と同じ（②は既定の 53 件とも同じ）。走らせた commit と測定の commit で、③ の道具・対象のテスト・`src` の木が同じ |
 
 **段の実行の時は、OP1 の①・②の確定した記録とファイルの同一性だけを照らし、テストの名前を集め直さない**（集める子のプロセスは
@@ -190,7 +191,7 @@ python -I experiments/0045_k4_forward_gate/monitor_0045.py accept --repo <clone>
 
 **組①が使う旧い技術用の seed**（それぞれの事前登録で、道具の確認の専用に決めた合成の範囲。研究の seed・旧い raw・封印・39000 番台の
 予約は使わない）：AS1 9001〜9006、AS2b 9101〜9106、0039 32301〜32399、0040 33301〜33399、0041 34301〜34399、0042 35301〜35399
-の中の決めた番号。seed を使わないテスト（この PR で走らせたもの）とは区別し、組①は別の明示の GO の後にだけ走らせる。
+の中の決めた番号。seed を使わないテスト（#228 の版で走らせたもの）とは区別し、組①は別の明示の GO の後にだけ走らせる。
 | ③ `gate_seeds` | #222 の 54 件（走らせ直さない） | 受理の審査の URL、既定の名前と数、走らせた commit（`c0f0a25`）が main の祖先、54 件が確かめた K4 の runtime（`k4.py`・`as2b.py`・`as1.py`）・seed のテスト・照合のファイルが測定の commit と同じ（`GATE_SEEDS_SAME_FILES`）、測定の commit の関門の道具が、受理した関門の実行の札（main の claim の `tool_files`）と同じ |
 
 `gate.py` と `run_contract_seeds.py` は #222 の後の静的審査（6345c64・c09d13e）で直して凍結したので、③ の組では #222 の実行との
@@ -211,7 +212,7 @@ python -I experiments/0045_k4_forward_gate/monitor_0045.py accept --repo <clone>
 
 ### 6.3 テスト
 
-- **seed を使わない**（`test_k4_study3_0045.py`、122 件。この PR で走らせた。組①の旧い契約テストとは別）：固定の値、閾値の表と札の E・規則、量の定義と書き下し、
+- **seed を使わない**（`test_k4_study3_0045.py`、#228 の版で 122 件を走らせた。組①の旧い契約テストとは別。版ごとの実施状況は §11.1）：固定の値、閾値の表と札の E・規則、量の定義と書き下し、
   区分の順、SE-T11 の代数、J_T の境、0042 と同じ区間と五数、手で作った最小の記録からの個体の量と結果の形、記述（全個体の分母・
   S の内訳・ビット単位・S に構造の札なし）、確認の部品、盲検、OP13 の算術の照合（δ_C・Δ・δ_R の独立の書き下し、構造の前提）、
   解析の順（実物の `analysis_worker` を fork せずに：後ろの記録の無効・同じ個体の前の不成立・算術の不一致・二巡目の改変で算術・量に
@@ -298,8 +299,8 @@ seed のテスト・`src` が同じことで結ぶ）→ 3. 検算の道具の P
 ## 11. 容量の試験に限る変更（`capacity2`。#233 v0.3）
 
 変更文書 `study3_capacity_amendment.md`（SHA-256 `25c87751d5cae330797d2b0cf9816ddc53fe5cb80c3d158efd371ebe7b0a786e`）の
-§4〜§8 を、道具に次のとおり入れた。変更の対応・審査（#6424642994・#6424825220）への対応・札の後の運用・開発時のテストの計画は
-`study3_capacity2_implementation.md` に書いた。
+§4〜§8 を、道具に次のとおり入れた。変更の対応・審査（#6424642994・#6424825220・#6428624930）への対応・札の後の運用・開発時の
+テストの計画・OP1 の組①の見通しは `study3_capacity2_implementation.md` に書いた。
 
 - **段**：`STEPS = (capacity, capacity2, smoke, main, analysis)`。`PRIOR`：`capacity2` はなし、smoke は `capacity2`、本番は
   `capacity2` と smoke。`capacity2` の時間の上限は `capacity_test`。記録の名前の digest は F3 の SHA のまま。旧段の記録の名前の型
@@ -319,27 +320,35 @@ seed のテスト・`src` が同じことで結ぶ）→ 3. 検算の道具の P
     HEAD、欄がちょうど `LAUNCH_KEYS`、実験・段・事前登録・変更文書・承認の記録・monitor（承認の記録の `monitor_sha256`）・HEAD・
     token の SHA-256。照合の相手のない欄も形を照らす（`marker_field_problems`）：作った時刻（時差つきの ISO 8601）、commands 2 と
     dry run の記録の SHA-256（64 桁）、P4 の両時点（`commands2`・`commands3b`。各々ちょうど四つの欄・整数・非負・budget ＝ free − W・
-    実空き ≥ 1,600,000,000・実空き − W ≥ 2,680,000,000）、git の実効の値。monitor と受理は、launch.json のバイトの SHA-256
+    実空き ≥ 1,600,000,000・実空き − W ≥ 2,680,000,000。両時点の計った場所が同じ）、git の実効の値。monitor と受理は、launch.json のバイトの SHA-256
     （`marker_sha256`）も照らす
   - 手順（サブコマンドは `precheck`・`launch`・`accept` だけ）：
     1. **commands 2**：`monitor_0045.py precheck --repo … --step capacity2 --approval … --out <本実行の --out> --w-remaining <W>
        --record <commands 2 の記録>`。道具の照合（`study3.prepare` の `for_launch`）と P4（この時点）が通ったときだけ、
-       `precheck.json`（`PRECHECK_KEYS`）を「ないときだけ」書く。札・正本に触れない
+       `precheck.json`（`PRECHECK_KEYS`）を「ないときだけ」書く。`--record` は書く前に、clone（作業木）とも本実行の `--out` とも
+       等しくなく、どちら向きにも包含しないことを確かめる（綴りと実の道の両方）。札・正本に触れない。**直後に、その
+       `precheck.json` の SHA-256 を手順で保存する**（運用の記録に残す）
     2. **commands 3（dry run）**：`monitor_0045.py --repo … --step capacity2 --approval … --out <別の場所> --record <dry run の記録>
        --no-execute`。直後に、その external.json の SHA-256 を手順で保存する（運用の記録に残す）
-    3. **commands 3b と札**：`monitor_0045.py launch … --record <本実行の記録> --precheck-record … --dry-run-record …
-       --dry-run-monitor-exit <dry run の monitor の終了の値> --dry-run-sha256 <保存した値> --w-remaining <W>`
-  - `launch` は、札の前に次を確かめ、どれかが欠ければ push も monitor の起動もしない（2。一回性を消費しない）：段と承認の記録の道、
+    3. **commands 3b と札**：`monitor_0045.py launch … --record <本実行の記録> --precheck-record …
+       --precheck-sha256 <commands 2 の直後に保存した値> --dry-run-record … --dry-run-monitor-exit <dry run の monitor の終了の値>
+       --dry-run-sha256 <dry run の直後に保存した値> --w-remaining <W>`
+  - `launch` は、**最初にこの clone の試みの印を見る**（`--repo` が別名を含まず、安全に確かめられるとき）。印があれば、先の
+    monitor が作った `--record` や `--out` の中身が残っていて引数が同じでも、ほかの確かめより先に 9 で止める（push も monitor の
+    起動もしない）
+  - 印がなければ、札の前に次を確かめ、どれかが欠ければ push も monitor の起動もしない（2）：段と承認の記録の道、
     五つの場所（clone・--out・--record・dry run の記録・commands 2 の記録）の綴り（別名なし）と重なり（等しい・どちら向きの包含も
-    拒む）、この clone の試みの印がない、道具の git の保守の停止（最初の fetch の前）、**commands 3b** の道具の照合の再実行と承認の
-    記録・monitor、**P4（3b の時点）**、**commands 2 の記録**（一度読んだバイトで判定と SHA-256、同じ HEAD・承認の記録・monitor・
-    固定の設計・--out、P4（2 の時点）、dry run より前の時刻）、**dry run の記録**（一度読んだバイトで判定と SHA-256、その SHA-256 が
+    拒む）、道具の git の保守の停止（最初の fetch の前）、**commands 3b** の道具の照合の再実行と承認の
+    記録・monitor、**P4（3b の時点）**、**commands 2 の記録**（一度読んだバイトで判定と SHA-256、**その SHA-256 が
+    `--precheck-sha256` と同じ**（欠けた・違う比較値は 2。基準を満たしたままの書き換えも通さない）、同じ HEAD・承認の記録・monitor・
+    固定の設計・--out、P4（2 の時点。**計った場所が `--out` の親と同じ**）、dry run より前の時刻）、**dry run の記録**（一度読んだバイトで判定と SHA-256、その SHA-256 が
     `--dry-run-sha256` と同じ、道具の終了の値 0・stdout の区分 `not_json`・stderr が空、監督の判定が clean で problems が空、止めた・
     残った・読めないプロセス 0、同じ HEAD・承認の記録・monitor・固定の設計、札に触れていない、dry run の monitor の終了の値 0）、
     正本と HEAD の再照合、正本に起動の札がない、走らせる場所（実の道・所有・0700・取り付けの場所でない）、起動の前の資源
   - そのうえで clone の git の管理の場所に試みの印を「ないときだけ」作り、正本に札を作成だけで作る。札には上の欄（token の元の値は
     書かない）
-  - 終了の値：2 札の前の拒否（未消費）、6 札を取れなかった（この呼び出しは起動しない。勝った側の受理に影響しない）、7 取得の成否
+  - 終了の値：2 札の前の拒否（**この呼び出しは札の取得に進まなかった**ことだけを表す。先の呼び出しの消費・成否不明を覆さない）、
+    6 札を取れなかった（この呼び出しは起動しない。勝った側の受理に影響しない）、7 取得の成否
     不明（再挑戦せず案Ⅰで終える）、8 **本実行用の monitor は起動したが、子の study3.py を起動する前に拒否した**（消費済み。monitor が
     external.json に記録）、9 同じ clone の再試行の拒否（push しない）
   - 監督の口（`run`）は、一度だけ使える札（`Ticket.consume`。launch.json のバイトを含む）を監督の前に使い、共通の照合を通したとき
@@ -360,5 +369,16 @@ seed のテスト・`src` が同じことで結ぶ）→ 3. 検算の道具の P
   口は、使う直前に基底と成否の file がないこと、子の後に成否が真であることを求める（集める段は札の前に止め、走らせる段は完全で
   ない）。テストの中で子の pytest を起動する二つのテストも同じ指定を子に渡す（入れ子）。`conftest.py` は `TOOL_FILES` に入れた
 - **seed の照合の装置番号（§8）**：対象を含むいちばん深い許した根の装置番号を基準にし、走査の前に対象を確かめる
-- **契約テスト**：`tests/integration/test_k4_study3_capacity2_0045.py`（seed を使わない）を `CONTRACT_SUITE` に足した。
-  **この PR では、どのテストも集めていない・走らせていない**（承認の範囲の外）
+- **契約テスト**：`tests/integration/test_k4_study3_capacity2_0045.py`（seed を使わない）を `CONTRACT_SUITE` に足した（旧い
+  8 ファイル → 今の 9 ファイル。§6.1）。OP1 の組①はまだ走らせていない（別の GO）
+
+### 11.1 テストの実施状況（版ごと）
+
+| 版 | 集めた・走らせたもの | 結果 | 根拠 |
+| --- | --- | --- | --- |
+| #228 の PR の版 | `test_k4_study3_0045.py` の seed を使わないテスト 122 件 | §6.3 の記載のとおり | #228 の記録 |
+| 旧い組①・組②（それぞれの GO） | 組①：旧い 8 ファイル（その時の `CONTRACT_SUITE`）。組②：③ の合成の seed 53 件 | 正本の確定した記録のとおり（この文書では述べ直さない） | 各組の GO と受理 |
+| PR #234 の `23370e1` | 開発テスト 1 回：3 ファイルの 182 関数（96＋45＋41）。除いた 3 関数、`test_k4_gate_0045.py`、組①・②は走らせていない | 1 回の起動で終了の値 0、413 passed（失敗・エラー・skip・xfail なし）、子のガード成功 | 第 3 回審査 #6428624930 の許可、判定 #7882566785 |
+| PR #234 の今の head（第 3 回審査の残件の修正） | どれも集めていない・走らせていない | — | 新しい版での開発テストは再審査で判断（計画は実装文書 §4） |
+
+- 開発テストは道具の確かめで、OP1 の組①の結果には充てない。今の 9 ファイルの組①は、どの版でもまだ走らせていない

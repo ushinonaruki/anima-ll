@@ -388,6 +388,7 @@ FIELD_BREAKS = {
     "p4_bool": {"p4": {"commands2": P4_OK | {"w_remaining_bytes": False}, "commands3b": P4_OK}},
     "p4_extra_key": {"p4": {"commands2": P4_OK | {"x": 1}, "commands3b": P4_OK}},
     "git_config": {"git_config": {"gc.auto": "1", "maintenance.auto": "false", "core.fsmonitor": "false"}},
+    "p4_points_measured_on_other_places": {"p4": {"commands2": P4_OK | {"measured_on": "別の場所"}, "commands3b": P4_OK}},
 }
 
 
@@ -485,15 +486,19 @@ def _ctx(env: dict, work: Path | None = None, **kw):
 
 
 def _precheck(env: dict, *, name: str | None = None, out: Path | None = None, free: int = 3_000_000_000, w: int = 0,
-              ctx=None, git=None, step: str = "capacity2", work: Path | None = None) -> tuple[int, Path]:
-    """commands 2 を実際の precheck の口で行う（手で作った固定の設計の値・偽の正本の照合）。(終了の値, 記録の場所)。"""
+              ctx=None, git=None, step: str = "capacity2", work: Path | None = None,
+              record: Path | None = None) -> tuple[int, Path]:
+    """commands 2 を実際の precheck の口で行う（手で作った固定の設計の値・偽の正本の照合）。(終了の値, 記録の場所)。書いたときは、
+    手順と同じく直後に precheck.json の SHA-256 を保存する（env["pre_shas"]。launch の --precheck-sha256 の既定）。"""
     env["n"] += 1
     work = work or env["work"]
-    record = env["run"] / (name or f"pre{env['n']}")
+    record = record or env["run"] / (name or f"pre{env['n']}")
     argv = ["--repo", str(work), "--step", step, "--approval", f"{S3.APPROVALS_REL}/study3_{step}.json",
             "--out", str(out or env["run"] / "out"), "--w-remaining", str(w), "--record", str(record)]
     code = MON.precheck(argv, tool=S3, git=git or S3.Git(work), context=ctx or _ctx(env, work),
                         free_bytes=lambda path: free, fixed=H.make_test_fixed())
+    if code == 0:
+        env.setdefault("pre_shas", {})[record] = _sha(record / "precheck.json")
     return code, record
 
 
@@ -520,22 +525,38 @@ def _dry(env: dict, name: str = "dry", *, monitor_exit_clean: bool = True, prech
     return d
 
 
+OMIT = object()                            # 引数そのものを渡さない（比較値の欠落）
+
+
 def _launch(env: dict, dry: Path | None, *, git=None, ctx=None, record: str = "rec", out: Path | None = None,
             step: str = "capacity2", monitor=None, check=None, free: int = 3_000_000_000, w: int = 0,
-            dry_exit: int = 0, work: Path | None = None, pre: Path | None = None, dry_sha: str | None = None) -> int:
+            dry_exit: int = 0, work: Path | None = None, pre: Path | None = None, dry_sha: str | None = None,
+            pre_sha=None, record_made: bool = False) -> int:
+    """record_made が真なら、偽の monitor は本物と同じく --record の場所を作って記録を書き、子の出力が --out に残った状態に
+    してから返る（同じ引数での再呼び出しの確かめのため）。"""
     work = work or env["work"]
     git = git or env.setdefault("git", Counting(work))
 
     def run_monitor(argv, *, ticket, tool, git):
         env["calls"].append({"argv": argv, "ticket": ticket})
+        if record_made:
+            made = Path(argv[argv.index("--record") + 1])
+            made.mkdir(mode=0o700)
+            (made / "external.json").write_text("{}\n", encoding="utf-8")
+            out_dir = Path(argv[argv.index("--out") + 1])
+            out_dir.mkdir(exist_ok=True)
+            (out_dir / "written_by_the_child.json").write_text("{}\n", encoding="utf-8")
         return 0 if monitor is None else monitor(ticket)
 
     dry = dry or env["run"] / "no-dry"
     if dry_sha is None:
         dry_sha = _sha(dry / "external.json") if (dry / "external.json").exists() else "0" * 64
+    pre = pre or env.get("pre") or env["run"] / "no-pre"
+    if pre_sha is None:                    # commands 2 の直後に保存した値（なければ、どれとも合わない値）
+        pre_sha = env.get("pre_shas", {}).get(pre, "0" * 64)
     argv = ["--repo", str(work), "--step", step, "--approval", f"{S3.APPROVALS_REL}/study3_{step}.json",
             "--out", str(out or env["run"] / "out"), "--record", str(env["run"] / record),
-            "--precheck-record", str(pre or env.get("pre") or env["run"] / "no-pre"),
+            "--precheck-record", str(pre), *([] if pre_sha is OMIT else ["--precheck-sha256", pre_sha]),
             "--dry-run-record", str(dry), "--dry-run-monitor-exit", str(dry_exit), "--dry-run-sha256", dry_sha,
             "--w-remaining", str(w)]
     return MON.launch(argv, tool=S3, git=git, cgroup={}, run_monitor=run_monitor,
@@ -566,6 +587,47 @@ def test_commands_2_writes_its_record_only_when_every_check_passes(launch_env) -
     assert getattr(git, "pushes", []) == [] and _tip(git) is None and not _intent(env["work"]).exists()
 
 
+RECORD_PLACES = ["equal_to_the_out", "inside_the_out", "containing_the_out", "inside_the_tree", "inside_the_git_dir",
+                 "through_a_symlink_into_the_tree"]
+
+
+@pytest.mark.parametrize("place", RECORD_PLACES)
+def test_commands_2_refuses_a_record_place_overlapping_the_tree_or_the_out(launch_env, place, capsys) -> None:
+    """commands 2 の記録の場所は、書く前に、clone（作業木）とも本実行の --out とも等しくなく、どちら向きにも包含しないことを
+    確かめる。当たれば 2 で何も書かない（記録の場所はできず、作業木の状態・--out・走らせる場所も変わらない。道具の照合の
+    fetch が git の管理の場所に書くものは比べない）。"""
+    env = launch_env
+    work, run = env["work"], env["run"]
+    out = run / "out"
+    if place == "equal_to_the_out":
+        record = out
+    elif place == "inside_the_out":
+        out.mkdir(mode=0o700)                                          # --out は空の場所なら既にあってよい
+        record = out / "pre"
+    elif place == "containing_the_out":
+        record, out = run / "pre_around", run / "pre_around" / "out"
+    elif place == "inside_the_tree":
+        record = work / "pre_in_the_tree"
+    elif place == "inside_the_git_dir":
+        record = work / ".git" / "pre_in_the_git_dir"
+    else:
+        (run / "to_the_tree").symlink_to(work)
+        record = run / "to_the_tree" / "pre"
+    before_run = sorted(p.name for p in run.iterdir())
+    before_status = H._git(work, "status", "--porcelain", "--ignored")
+    git = Counting(work)
+    capsys.readouterr()
+    code, _ = _precheck(env, git=git, out=out, record=record)
+    assert code == MON.EXIT_REFUSED and not os.path.lexists(record)
+    want = "--record が既にあるか、親が別名を含む" if place == "through_a_symlink_into_the_tree" else \
+        "と等しいか、どちら向きにでも包含する"
+    assert want in capsys.readouterr().err                             # 記録の場所の確かめで止まった
+    assert sorted(p.name for p in run.iterdir()) == before_run
+    assert H._git(work, "status", "--porcelain", "--ignored") == before_status
+    assert not (out.is_dir() and any(out.iterdir()))
+    assert getattr(git, "pushes", []) == [] and _tip(git) is None and not _intent(work).exists()
+
+
 def test_the_launcher_takes_the_marker_after_every_check_and_starts_the_monitor_once(launch_env) -> None:
     env = launch_env
     dry = _dry(env)
@@ -590,15 +652,31 @@ def test_the_launcher_takes_the_marker_after_every_check_and_starts_the_monitor_
 
 
 REFUSALS = ["no_precheck", "precheck_other_out", "precheck_after_dry", "precheck_tampered_p4", "precheck_other_head",
-            "no_dry_run", "dry_with_execute", "dry_touched_marker", "dry_other_head", "dry_tool_failed",
+            "precheck_changed_within_limits", "precheck_other_measured_on", "precheck_sha_missing",
+            "precheck_sha_mismatch", "no_dry_run", "dry_with_execute", "dry_touched_marker", "dry_other_head", "dry_tool_failed",
             "dry_stdout_category", "dry_stopped_processes", "dry_no_started_at", "dry_monitor_not_clean",
             "dry_leftover", "dry_monitor_exit", "dry_same_out", "dry_sha_mismatch", "record_exists", "out_not_empty",
             "other_step", "preflight", "p4_free", "p4_budget", "run_dir_mode", "out_via_symlink", "overlap",
             "approval_invalid", "canonical", "head_not_published", "git_config", "old_state"]
 
 
+PRECHECK_REASONS = {"precheck_changed_within_limits": "commands 2 の記録の SHA-256 が、作成の直後に保存した値と違う",
+                    "precheck_other_measured_on": "commands 2 の P4 を計った場所が、--out の親と違う",
+                    "precheck_sha_missing": "：引数",
+                    "precheck_sha_mismatch": "commands 2 の記録の SHA-256 が、作成の直後に保存した値と違う"}
+
+
+def _rewrite_precheck(env: dict, **p4_change) -> dict:
+    """保存した commands 2 の記録の P4 だけを書き換える（記録の後の変更）。書き換えた後の P4 を返す。"""
+    path = env["pre"] / "precheck.json"
+    rec = json.loads(path.read_text(encoding="utf-8"))
+    rec["p4"] = rec["p4"] | p4_change
+    path.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
+    return rec["p4"]
+
+
 @pytest.mark.parametrize("why", REFUSALS)
-def test_a_refusal_before_the_marker_pushes_nothing_and_starts_nothing(launch_env, why) -> None:
+def test_a_refusal_before_the_marker_pushes_nothing_and_starts_nothing(launch_env, why, capsys) -> None:
     env, kw = launch_env, {}
     work, run = env["work"], env["run"]
     dry_change = {"dry_with_execute": {"command": MON.tool_command(work, "capacity2", run / "x", None, True)},
@@ -623,6 +701,15 @@ def test_a_refusal_before_the_marker_pushes_nothing_and_starts_nothing(launch_en
     elif why == "precheck_other_head":                                  # commands 2 の後に main が進んだ（記録の commit）
         H._commit(work, {f"{S3.ATTEMPTS_REL}/note.json": "{}\n"}, "record after commands 2")
         dry = _dry(env, "dry_h", precheck=False)
+    elif why == "precheck_changed_within_limits":                       # 基準を満たしたままの書き換え（保存した値は作成の直後）
+        assert S3.p4_problems(_rewrite_precheck(env, free_bytes=3_100_000_000, budget_bytes=3_100_000_000)) == []
+    elif why == "precheck_other_measured_on":                           # 計った場所だけが違う（比べる SHA-256 も書き換え後）
+        assert S3.p4_problems(_rewrite_precheck(env, measured_on=str(env["repo"]["tmp"]))) == []
+        env["pre_shas"][env["pre"]] = _sha(env["pre"] / "precheck.json")
+    elif why == "precheck_sha_missing":
+        kw["pre_sha"] = OMIT                                            # 比較値の欠落
+    elif why == "precheck_sha_mismatch":
+        kw["pre_sha"] = "0" * 64
     elif why == "dry_monitor_exit":
         kw["dry_exit"] = 3                                  # 道具は 0 でも監督は 3
     elif why == "dry_sha_mismatch":
@@ -670,11 +757,14 @@ def test_a_refusal_before_the_marker_pushes_nothing_and_starts_nothing(launch_en
         kw["ctx"] = _ctx(env, old_capacity=S3.old_capacity_problems)    # この一時の正本に R2 がない
     git = kw.get("git") or env.setdefault("git", Counting(work))
     kw["git"] = git
+    capsys.readouterr()
     assert _launch(env, dry, **kw) == MON.EXIT_REFUSED
     assert getattr(git, "pushes", []) == [] and env["calls"] == [] and _tip(git) is None
     assert not _intent(work).exists()                                  # 一回性を消費しない
     if why == "canonical":
         assert calls_to_canonical == [1]                               # 正本の照合まで届いて、その理由で止まった
+    if why in PRECHECK_REASONS:                                        # その理由で止まった
+        assert PRECHECK_REASONS[why] in capsys.readouterr().err
 
 
 def test_an_existing_marker_is_not_taken_and_nothing_is_pushed(launch_env) -> None:
@@ -740,6 +830,42 @@ def test_after_the_marker_nothing_is_retried(launch_env, fault) -> None:
         dry3 = _dry(env, "dry3", work=work2, ctx=ctx2)
         code = _launch(env, dry3, git=other, record="rec3", work=work2, ctx=ctx2)
         assert code == MON.EXIT_LAUNCH_NOT_TAKEN and getattr(other, "pushes", []) == [] and len(env["calls"]) == calls
+
+
+@pytest.mark.parametrize("first", ["started", "monitor_refused", "crash", "unknown"])
+def test_the_same_arguments_after_an_attempt_end_with_9_before_the_left_record_and_out(launch_env, first,
+                                                                                       capsys) -> None:
+    """同じ clone で試みの印があれば、先の monitor が作った --record と、子が --out に残した出力があっても、ちょうど同じ引数の
+    再呼び出しは 2 ではなく 9。push も monitor の起動も増えず、試みの印は変わらない。"""
+    class Phantom(Counting):               # 札の作成の成否が確かめられない（7）：monitor は起動しない
+        def push_create(self, commit, ref):
+            self.pushes = [*getattr(self, "pushes", []), ref]
+            return "created"
+
+    def crash(ticket):
+        raise RuntimeError("途切れた")
+
+    env = launch_env
+    git = (Phantom if first == "unknown" else Counting)(env["work"])
+    monitor = {"monitor_refused": lambda ticket: MON.EXIT_REFUSED, "crash": crash}.get(first)
+    dry = _dry(env)
+    args = {"git": git, "monitor": monitor}
+    if first == "crash":
+        with pytest.raises(RuntimeError):
+            _launch(env, dry, record_made=True, **args)
+    else:
+        want = {"started": 0, "monitor_refused": MON.EXIT_LAUNCH_CONSUMED, "unknown": MON.EXIT_LAUNCH_UNKNOWN}[first]
+        assert _launch(env, dry, record_made=True, **args) == want
+    intent, pushes, calls = _intent(env["work"]).read_bytes(), list(git.pushes), len(env["calls"])
+    assert pushes == [S3.LAUNCH_REF]
+    record, out = env["run"] / "rec", env["run"] / "out"
+    if first != "unknown":                 # monitor が記録の場所を作り、--out に出力が残った：印がなければ、道の確かめだけで 2
+        assert calls == 1 and record.is_dir() and any(out.iterdir())
+        assert MON.launch_path_problems(env["work"], out, record, dry, env["pre"]) != []
+    capsys.readouterr()
+    assert _launch(env, dry, **args) == MON.EXIT_LAUNCH_ATTEMPTED                         # ちょうど同じ引数
+    assert "既に試みた" in capsys.readouterr().err
+    assert git.pushes == pushes and len(env["calls"]) == calls and _intent(env["work"]).read_bytes() == intent
 
 
 # ---- §7：旧状態と起動の札の両方の照合を有効にした、架空の入力による一連の成功と拒否 --------------------------------------

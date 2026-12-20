@@ -1073,26 +1073,33 @@ def _aware_iso(value) -> datetime.datetime | None:
 
 
 def precheck_problems(path: Path, *, S3, step: str, head: str, approval_sha256: str, monitor_sha256: str,
-                      fixed_sha256: str | None, out: Path) -> tuple[list[str], str | None, dict | None]:
+                      fixed_sha256: str | None, out: Path,
+                      expected_sha256: str | None) -> tuple[list[str], str | None, dict | None]:
     """commands 2 の記録（`monitor_0045.py precheck` が書いた precheck.json）の照合。(問題, SHA-256, 中身)。一度だけ読み、
-    判定と SHA-256 を同じバイトから作る。欄がちょうど PRECHECK_KEYS、ok が真、同じ段・事前登録・変更文書・HEAD・承認の記録・
-    monitor・固定の設計・--out、git の実効の値、P4（commands 2 の時点。S3.p4_problems）、時差つきの時刻。"""
+    判定と SHA-256 を同じバイトから作る。SHA-256 は、commands 2 の直後に手順で保存した値（expected_sha256。launch の
+    --precheck-sha256）とちょうど同じでなければならない（欠けた・違う比較値は通さない。基準を満たしたままの書き換えも通さない）。
+    欄がちょうど PRECHECK_KEYS、ok が真、同じ段・事前登録・変更文書・HEAD・承認の記録・monitor・固定の設計・--out、git の実効の
+    値、P4（commands 2 の時点。S3.p4_problems。計った場所が `--out` の親とちょうど同じ）、時差つきの時刻。"""
     raw = None if path.is_symlink() or not path.is_dir() else _read_record(path / "precheck.json")
     if raw is None:
         return ["commands 2 の記録がない・読めない"], None, None
     sha = hashlib.sha256(raw).hexdigest()
+    problems = [] if isinstance(expected_sha256, str) and sha == expected_sha256 else \
+        ["commands 2 の記録の SHA-256 が、作成の直後に保存した値と違う"]
     try:
         rec = json.loads(raw)
     except ValueError:
-        return ["commands 2 の記録の形"], sha, None
+        return problems + ["commands 2 の記録の形"], sha, None
     if not isinstance(rec, dict) or set(rec) != PRECHECK_KEYS or rec["ok"] is not True:
-        return ["commands 2 の記録の欄か成否"], sha, None
+        return problems + ["commands 2 の記録の欄か成否"], sha, None
     want = {"experiment": S3.EXPERIMENT, "step": step, "prereg_sha256": S3.PREREG_SHA256,
             "amendment_sha256": S3.AMENDMENT_SHA256, "repo_head": head, "approval_sha256": approval_sha256,
             "monitor_sha256": monitor_sha256, "fixed_sha256": fixed_sha256, "git_config": S3.GIT_SAFE_VALUES,
             "out": str(out)}
-    problems = [] if all(rec[k] == v for k, v in want.items()) else \
-        ["commands 2 の記録の段・HEAD・承認の記録・monitor・固定の設計・--out が今と違う"]
+    if not all(rec[k] == v for k, v in want.items()):
+        problems.append("commands 2 の記録の段・HEAD・承認の記録・monitor・固定の設計・--out が今と違う")
+    if isinstance(rec["p4"], dict) and rec["p4"].get("measured_on") != str(out.parent):
+        problems.append("commands 2 の P4 を計った場所が、--out の親と違う")
     problems += [f"commands 2 の {x}" for x in S3.p4_problems(rec["p4"])]
     if _aware_iso(rec["at"]) is None:
         problems.append("commands 2 の時刻の形")
@@ -1155,6 +1162,15 @@ def launch_path_problems(repo: Path, out: Path, record: Path, dry: Path, prec: P
     return problems
 
 
+def _overlaps(a: Path, b: Path) -> bool:
+    """二つの場所が等しいか、どちら向きにでも包含する。綴りのままと、別名を解いた実の道の両方で比べる（まだない場所は、
+    ある祖先までを解く）。"""
+    for x, y in ((a, b), (Path(os.path.realpath(a)), Path(os.path.realpath(b)))):
+        if x == y or x in y.parents or y in x.parents:
+            return True
+    return False
+
+
 def _intent_path(git) -> Path:
     return Path(git.out("rev-parse", "--absolute-git-dir")) / LAUNCH_INTENT_NAME
 
@@ -1203,8 +1219,10 @@ def precheck(argv: list[str] | None = None, *, tool=None, git=None, context=None
              fixed: dict | None = None) -> int:
     """commands 2（dry run の前）：`monitor_0045.py precheck --repo … --step capacity2 --approval … --out <本実行の --out>
     --w-remaining <W の残額> --record <ない場所>`。道具の照合（study3.prepare の for_launch）と P4（commands 2 の時点）を行い、
-    通ったときだけ --record/precheck.json（PRECHECK_KEYS）を「ないときだけ」書く。札・正本・seed に触れない。終了の値 0 ＝ 書いた、
-    2 ＝ 通らない（何も書かない）。標準出力には何も出さない。キーワードの引数は契約テストのためだけ。"""
+    通ったときだけ --record/precheck.json（PRECHECK_KEYS）を「ないときだけ」書く。--record は、書く前に、clone（作業木）とも
+    本実行の --out とも等しくなく、どちら向きにも包含しないことを確かめる。札・正本・seed に触れない。終了の値 0 ＝ 書いた、
+    2 ＝ 通らない（何も書かない）。書いた precheck.json の SHA-256 は、手順で直後に保存し、launch の --precheck-sha256 に渡す。
+    標準出力には何も出さない。キーワードの引数は契約テストのためだけ。"""
     try:
         c = _tool_precheck(argv, description="0045 ③ capacity2 の commands 2（dry run の前の照合）",
                            extra_args=[("--record", {"type": Path, "required": True, "help": "記録の場所（まだない）"})],
@@ -1212,6 +1230,9 @@ def precheck(argv: list[str] | None = None, *, tool=None, git=None, context=None
         record = Path(os.path.abspath(c.args.record))
         if os.path.lexists(record) or os.path.realpath(record.parent) != str(record.parent):
             raise ValueError("--record が既にあるか、親が別名を含む")
+        for name, place in (("clone（作業木）", c.repo), ("本実行の --out", c.out)):
+            if _overlaps(record, place):
+                raise ValueError(f"--record が{name}と等しいか、どちら向きにでも包含する")
         rec = {"experiment": c.S3.EXPERIMENT, "step": c.args.step, "prereg_sha256": c.S3.PREREG_SHA256,
                "amendment_sha256": c.S3.AMENDMENT_SHA256, "repo_head": c.prep.head,
                "approval_sha256": c.prep.approval_sha256, "monitor_sha256": c.monitor_sha, "fixed_sha256": c.fixed_sha,
@@ -1231,14 +1252,18 @@ def launch(argv: list[str] | None = None, *, tool=None, git=None, cgroup: dict |
            check=None, context=None, free_bytes=None, fixed: dict | None = None) -> int:
     """capacity2 の本実行の起動側。順序（変更文書 §7 の (a)・(c)、§9.5 の P4）：
 
-    手順：commands 2（`precheck`。dry run の前）→ dry run（計測の口に --no-execute。commands 3）→ 直後にその external.json の
-    SHA-256 を保存 → `launch`（commands 3b と札）。
-    1. 札を取る前の確かめ（どれかに当たれば、札を取らずに 2。一回性を消費しない。push も monitor の起動もしない）：
-       段・承認の記録の道、--out・--record・--dry-run-record・--precheck-record の綴りと重なり、道具の git の自動の保守の停止
-       （最初の fetch の前）、この clone の試みの印がない、commands 3b に当たる道具の照合の再実行（study3.prepare の for_launch）と
-       承認の記録・monitor、P4（3b の時点）、commands 2 の記録（同じ HEAD・承認の記録・monitor・固定の設計・--out、P4、dry run より
-       前の時刻）、dry run の記録（一度だけ読み、そのバイトの SHA-256 が --dry-run-sha256 と同じ）、正本と HEAD の再照合、正本に
-       起動の札がない、走らせる場所、起動の前の資源
+    手順：commands 2（`precheck`。dry run の前）→ 直後にその precheck.json の SHA-256 を保存 → dry run（計測の口に
+    --no-execute。commands 3）→ 直後にその external.json の SHA-256 を保存 → `launch`（commands 3b と札）。
+    0. この clone の試みの印：--repo を安全に確かめられる（絶対の道で別名を含まない）なら、ほかのどの確かめよりも先に見る。印が
+       あれば 9（push も monitor の起動もしない）。先の呼び出しの monitor が作った --record や --out の中身が残っていて、引数が
+       同じでも、2 より 9 を優先する
+    1. 札を取る前の確かめ（どれかに当たれば、札を取らずに 2。2 は「この呼び出しは札の取得に進まなかった」ことだけを表し、先の
+       呼び出しの消費・成否不明を覆さない。push も monitor の起動もしない）：段・承認の記録の道、--out・--record・
+       --dry-run-record・--precheck-record の綴りと重なり、道具の git の自動の保守の停止（最初の fetch の前）、commands 3b に
+       当たる道具の照合の再実行（study3.prepare の for_launch）と承認の記録・monitor、P4（3b の時点）、commands 2 の記録（一度だけ
+       読み、そのバイトの SHA-256 が --precheck-sha256 と同じ。同じ HEAD・承認の記録・monitor・固定の設計・--out、P4 とその計った
+       場所が --out の親、dry run より前の時刻）、dry run の記録（一度だけ読み、そのバイトの SHA-256 が --dry-run-sha256 と同じ）、
+       正本と HEAD の再照合、正本に起動の札がない、走らせる場所、起動の前の資源
     2. この clone の git の管理の場所に試みの印を、ないときだけ作る（あれば 9）
     3. 正本に一度きりの起動の札（LAUNCH_REF）を作成だけ（push --force-with-lease=<ref>:）で作る。既にある・変化なし・
        拒まれた・取り合いに負けたは 6、成否不明・正本の先端が今回の commit と確かめられないは 7。どちらも起動しない
@@ -1249,11 +1274,16 @@ def launch(argv: list[str] | None = None, *, tool=None, git=None, cgroup: dict |
     作った固定の設計。テストで実物の固定の設計から組を算出しないため）は契約テストのためだけ（コマンドの口からは差し替えられない）。
     """
     def refuse(reason: str) -> int:
-        print(f"起動しない（札を取っていない）：{reason}", file=sys.stderr)
+        print(f"起動しない（この呼び出しは札の取得に進んでいない）：{reason}", file=sys.stderr)
         return EXIT_REFUSED
+
+    def attempted() -> int:
+        print("起動しない：この clone で起動の札の取得を既に試みた（同じ clone の再試行を拒む）", file=sys.stderr)
+        return EXIT_LAUNCH_ATTEMPTED
 
     extra = [("--record", {"type": Path, "required": True, "help": "この計測の記録の場所（まだない場所）"}),
              ("--precheck-record", {"type": Path, "required": True, "help": "commands 2（precheck）の記録の場所"}),
+             ("--precheck-sha256", {"required": True, "help": "commands 2 の直後に保存した precheck.json の SHA-256"}),
              ("--dry-run-record", {"type": Path, "required": True, "help": "dry run の monitor の記録の場所"}),
              ("--dry-run-monitor-exit", {"type": int, "required": True, "help": "dry run の monitor の終了の値"}),
              ("--dry-run-sha256", {"required": True, "help": "dry run の直後に保存した external.json の SHA-256"})]
@@ -1262,26 +1292,28 @@ def launch(argv: list[str] | None = None, *, tool=None, git=None, cgroup: dict |
         for name in ("--repo", "--out", "--record", "--precheck-record", "--dry-run-record"):
             pre.add_argument(name, type=Path)
         early, _ = pre.parse_known_args(argv)
+        if early.repo is not None:          # 試みの印は、ほかのどの確かめよりも先に（安全に確かめられる clone だけ）
+            repo = Path(os.path.abspath(early.repo))
+            if git is None and tool is None and os.path.realpath(repo) == str(repo):
+                S3pre = _load_tool(repo)
+                git = S3pre.Git(repo)
+                tool = S3pre
+            if git is not None and os.path.lexists(_intent_path(git)):
+                return attempted()
         if None in (early.repo, early.out, early.record, early.precheck_record, early.dry_run_record):
             raise ValueError("--repo・--out・--record・--precheck-record・--dry-run-record が要る")
         repo, out, record, prec, dry = (Path(os.path.abspath(p)) for p in (early.repo, early.out, early.record,
                                                                           early.precheck_record, early.dry_run_record))
-        problems = launch_path_problems(repo, out, record, dry, prec)       # 道の綴りと重なり（道具を読み込む前）
+        problems = launch_path_problems(repo, out, record, dry, prec)       # 道の綴りと重なり
         if problems:
             raise ValueError(problems[0])
-        if git is None and tool is None and os.path.realpath(repo) == str(repo):
-            S3pre = _load_tool(repo)
-            git = S3pre.Git(repo)
-            tool = S3pre
-        if git is not None and os.path.lexists(_intent_path(git)):
-            print("起動しない：この clone で起動の札の取得を既に試みた（同じ clone の再試行を拒む）", file=sys.stderr)
-            return EXIT_LAUNCH_ATTEMPTED
         c = _tool_precheck(argv, description="0045 ③ capacity2 の本実行の起動側（commands 3b と起動の札）", extra_args=extra,
                            tool=tool, git=git, context=context, fixed=fixed, free_bytes=free_bytes)   # commands 3b・P4
         S3, git, head, approval_sha = c.S3, c.git, c.prep.head, c.prep.approval_sha256
         problems, prec_sha, prec_rec = precheck_problems(prec, S3=S3, step=c.args.step, head=head,
                                                          approval_sha256=approval_sha, monitor_sha256=c.monitor_sha,
-                                                         fixed_sha256=c.fixed_sha, out=out)       # commands 2 の記録
+                                                         fixed_sha256=c.fixed_sha, out=out,
+                                                         expected_sha256=c.args.precheck_sha256)   # commands 2 の記録
         if problems:
             raise ValueError(problems[0])
         problems, dry_sha, dry_ext = dry_run_problems(dry, repo=repo, step=c.args.step, head=head,
@@ -1322,8 +1354,7 @@ def launch(argv: list[str] | None = None, *, tool=None, git=None, cgroup: dict |
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump({"ref": S3.LAUNCH_REF, "candidate_commit": commit, "repo_head": head, "at": now()}, f)
     except FileExistsError:
-        print("起動しない：この clone で起動の札の取得を既に試みた（同じ clone の再試行を拒む）", file=sys.stderr)
-        return EXIT_LAUNCH_ATTEMPTED
+        return attempted()
     except SystemExit:                    # 引数の誤り（argparse）：札を取らない
         return refuse("引数")
     except BaseException as exc:          # noqa: BLE001 — 札を取る前の拒否・予期しない例外：札を取らずに止まる

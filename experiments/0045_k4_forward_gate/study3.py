@@ -456,7 +456,7 @@ def _aware_time(value) -> bool:
 
 def marker_field_problems(marker: dict) -> list[str]:
     """起動の札の、照合の相手のない欄の形：作った時刻（時差つきの ISO 8601）、事前照合と dry run の記録の SHA-256（64 桁）、
-    P4 の両時点（commands 2・3b。p4_problems）、git の実効の値（GIT_SAFE_VALUES とちょうど同じ）。"""
+    P4 の両時点（commands 2・3b。p4_problems。両時点の計った場所が同じ）、git の実効の値（GIT_SAFE_VALUES とちょうど同じ）。"""
     problems = []
     if not _aware_time(marker.get("created_at")):
         problems.append("起動の札の作った時刻の形")
@@ -468,6 +468,9 @@ def marker_field_problems(marker: dict) -> list[str]:
         problems.append("起動の札の P4 の時点")
     else:
         problems += [f"起動の札の {point} の {x}" for point in P4_POINTS for x in p4_problems(p4[point])]
+        if all(isinstance(p4[point], dict) for point in P4_POINTS) \
+                and len({str(p4[point].get("measured_on")) for point in P4_POINTS}) != 1:
+            problems.append("起動の札の P4 の両時点の計った場所が違う")
     if marker.get("git_config") != GIT_SAFE_VALUES:
         problems.append("起動の札の git の実効の値")
     return problems

@@ -4,14 +4,19 @@
   `25c87751d5cae330797d2b0cf9816ddc53fe5cb80c3d158efd371ebe7b0a786e`）の §4〜§8 を、道具に入れる実装。ChatGPT さんの承認
   （2026-12-19 23:58。vault の 議論履歴、956eb02）と、初回審査 [#6424642994](https://github.com/ushinonaruki/anima-ll/pull/234#pullrequestreview-6424642994)
   （vault 3435c3b）・第 2 回審査 [#6424825220](https://github.com/ushinonaruki/anima-ll/pull/234#pullrequestreview-6424825220)
-  （vault 4d101bf）の修正の依頼の範囲：同じ PR での修正、テストの作成、静的確認、実行計画の更新と再提出
-- **この PR でしていないこと**：テストを集めることも走らせることもしていない（pytest の collect・実行は未承認）。脳・seed を動かして
-  いない。実物の固定の設計から `capacity2` の組を計算していない（テストは手で作った固定の設計の値だけを使い、実物の予約が算出の関数に
-  届けばテストが失敗する守りを置いた）。開発テスト用の場所の作成・削除、予約・OP14 の照合、承認の記録・測定の commit・OP1・
-  dry run・起動の札・monitor の起動・実験の段のどれもしていない。作業木（保全物・割り当て）、一時のファイル、`/tmp/pytest-of-root`
-  に触れていない
-- **確かめたこと（静的だけ）**：変えた Python のファイルの `py_compile` と、リポジトリの `pyproject.toml` による ruff。ruff の
-  指摘は、変える前の版にもあった同じ指摘だけ。新しいテストのファイルの指摘はない
+  （vault 4d101bf）の修正の依頼の範囲：同じ PR での修正、テストの作成、静的確認、実行計画の更新と再提出。第 3 回審査
+  [#6428624930](https://github.com/ushinonaruki/anima-ll/pull/234#pullrequestreview-6428624930)（vault 38ef200）の残件と、
+  開発テストの判定 [#7882566785](https://github.com/ushinonaruki/anima-ll/pull/234#issuecomment-7882566785)（vault 4a77fdd）の
+  範囲：残件①②の修正と回帰テスト、開発テストと OP1 の容量の見積もりと計画の更新、手引きの組①の表記とテストの実施状況の更新、
+  静的確認と再提出
+- **この版でしていないこと**：テストを集めることも走らせることもしていない（新しい版での開発テストは再審査で判断）。前の版
+  `23370e1` で、許可された開発テストを 1 回だけ行った（§4.8）。脳・seed を動かしていない。実物の固定の設計から `capacity2` の組を
+  計算していない（テストは手で作った固定の設計の値だけを使い、実物の予約が算出の関数に届けばテストが失敗する守りを置いた）。開発
+  テスト用の場所の作成・削除、追加の計量、予約・OP14 の照合、承認の記録・測定の commit・OP1・dry run・起動の札・monitor の起動・
+  実験の段のどれもしていない。作業木（保全物・割り当て）、`/tmp/pytest-of-root` に触れていない
+- **確かめたこと（静的だけ）**：変えた Python のファイルを `python3 -I -B` の `compile()` で読み込まずに構文を確かめた（`__pycache__`
+  を書かない）。リポジトリの `pyproject.toml` による ruff（`--no-cache`）の指摘は、変える前の版 `23370e1` と同じ指摘だけで、テストの
+  ファイルの指摘はない。開発テストの一覧は AST から作り直し、同じ作り方で `23370e1` の一覧をバイトまで再現できることを確かめた（§4.1）
 - **研究の設計・標本・値・判定の基準・事前登録・固定の設計・変更文書・旧記録・関門の道具（`gate.py`・`run_contract_seeds.py`）は
   変えない**
 
@@ -24,9 +29,9 @@
 | §4 seed の規則 | `capacity2_seeds`（M＋1〜M＋8、重なり・読めない avoided は `ValueError`）、`avoided_ranges`、`reserved_ranges` に `capacity2` | `study3.py` |
 | §5 旧段の拒否と R2 | 実運用の入口での恒久の拒否（`RETIRED_STEPS`）。`old_capacity_problems` を capacity2・smoke・本番の札の前に | `study3.py`（`main`・`prepare`）、`monitor_0045.py`（`run`・`launch`・`accept`） |
 | §6 SHA の結び付け | `CHECKED_FILES` に変更文書。`capacity_exception` を確定の値（`DECISION_URL`・`AMENDMENT_ACCEPTANCE_URL`・`DISK_ESTIMATE`）と照らす。受理の記録の `amendment_sha256` | `study3.py`、`monitor_0045.py`、`run_recheck_0045.py` |
-| §7 (a) 起動の順 | `precheck`（commands 2 の記録）→ dry run（直後に SHA-256 を保存）→ `launch`：札の前の確かめ（3b の再照合・P4・両記録・資源）→ 試みの印 → 作成だけの札 → 今回作ったときだけ monitor を一度 | `monitor_0045.py`（`precheck`・`launch`・`precheck_problems`・`dry_run_problems`・`launch_path_problems`・`run_dir_problems`） |
+| §7 (a) 起動の順 | `precheck`（commands 2 の記録。記録の場所は clone・--out と重ならない。直後に SHA-256 を保存）→ dry run（直後に SHA-256 を保存）→ `launch`：この clone の試みの印（最初に見る。あれば 9）→ 札の前の確かめ（3b の再照合・P4・両記録とその保存した SHA-256・P4 の計った場所・資源）→ 試みの印を作る → 作成だけの札 → 今回作ったときだけ monitor を一度 | `monitor_0045.py`（`precheck`・`launch`・`precheck_problems`・`dry_run_problems`・`launch_path_problems`・`run_dir_problems`） |
 | §7 (b) 迂回の防止 | 共通の照合 `launch_marker_problems`（全桁の commit・全欄の形・札のバイト。道具・監督の前・受理の C3）。一度だけ使える `Ticket`（札のバイトを含む）。コマンドの口からの直接の本実行を拒否 | `study3.py`（`launch_marker_problems`・`marker_field_problems`・`p4_problems`）、`monitor_0045.py`（`run`・`Ticket`・`_launch_ok`） |
-| §7 (c) 札の前後 | 2 札の前の拒否（未消費）、6 取れない（勝った側に影響しない）、7 成否不明（案Ⅰ）、8 monitor は起動済み・子の study3.py の前に拒否（消費済み）、9 同じ clone の再試行の拒否 | `monitor_0045.py` |
+| §7 (c) 札の前後 | 2 この呼び出しは札の取得に進まなかった（先の消費・不明を覆さない）、6 取れない（勝った側に影響しない）、7 成否不明（案Ⅰ）、8 monitor は起動済み・子の study3.py の前に拒否（消費済み）、9 同じ clone の再試行の拒否（ほかのどの確かめよりも先） | `monitor_0045.py` |
 | §7 (d) dry run の分離 | dry run は札を読み書きしない。札を dry run に渡すと拒否 | `monitor_0045.py`（`run`） |
 | §8 seed の照合 | 対象を含むいちばん深い許した根の `st_dev` を基準に | `seed_recheck_0045.py` |
 | §8 git の保守 | `study3.Git` が命令ごとに止める指定を付ける。最初の fetch の前に実効の値を確かめ（終了の値も）、札に記録 | `study3.py`（`Git`・`git_config_of`・`prepare`）、`run_recheck_0045.py`、`run_study3_contract.py`、`monitor_0045.py`（`launch`） |
@@ -56,7 +61,7 @@
 
 ### B　3 ファイルの実行計画と子の一時の場所
 
-- 開発テストで走らせるテストを、関数の名前まで明示した（`study3_capacity2_devtest_nodes.txt`。第 2 回の修正の後は 182 の関数。§4）。子の pytest で
+- 開発テストで走らせるテストを、関数の名前まで明示した（`study3_capacity2_devtest_nodes.txt`。第 2 回の修正の後は 182、第 3 回審査の残件の修正の後は 184 の関数。§4）。子の pytest で
   合成の seed のテストの名前を集めるテスト、合成の seed のテストを読み込むテスト、リポジトリ全体を `git grep` するテストの三つは
   開発テストから除き、OP1 で全体のリポジトリに対して走らせる（既存の検証は弱めない）
 - テストの中で子の pytest を起動する二つのテスト（`test_k4_study3_0045.py`・`test_k4_gate_0045.py` の名前を集めるテスト）は、
@@ -113,7 +118,7 @@
 
 - 開発テストは、一覧を一度だけ読み、PR の head の blob と同じ SHA-256・件数・重複なし・決めた形・書き出したファイルにその関数が
   あることを確かめた配列だけを pytest に渡す（§4.3 の起動の手順）。一覧が読めない・空・合わないなら pytest を起動しない
-- 一覧：`study3_capacity2_devtest_nodes.txt`（182 の関数。SHA-256 `db102460c09dbbd172d34ae27e59dcef3dc17bafa4d939149b91d59c03be6ccb`）
+- 一覧（第 2 回の修正の時）：`study3_capacity2_devtest_nodes.txt`（182 の関数。SHA-256 `db102460c09dbbd172d34ae27e59dcef3dc17bafa4d939149b91d59c03be6ccb`。今の一覧は §4.1）
 - `test_k4_study3_0045.py` の `_ctx` は `canonical` を `kw.setdefault` で置く（差し替えると二重の引数にならない）。正本違いの拒否例は、
   launch の道具の照合で正本の照合まで届き、その理由で止まり、push・monitor とも 0 回であることを確かめる
 
@@ -154,15 +159,46 @@
 - 受理の記録に写す `launch` は、辞書なら決めた欄だけ、辞書でなければ `invalid_form`
 - 終了の値と文言を、変更文書 §7 と報告の区分に合わせた（§3）
 
+## 2.2 第 3 回審査 #6428624930 の残件①②への対応
+
+### ① commands 2 の原記録との一致・P4 の計った場所・記録の場所の分離
+
+- 手順：commands 2（`precheck`）が 0 で終わった直後に、その `precheck.json` の SHA-256 を保存し（運用の記録）、`launch` の必須の
+  引数 `--precheck-sha256` で渡す。`launch` は記録を一度だけ読み、判定とその SHA-256 を同じバイトから作り、保存した値とちょうど
+  同じでなければ 2 で止める。引数の欠落（argparse）・違う値・基準を満たしたままの書き換えは、どれも push・monitor とも 0 回
+- P4 の計った場所：commands 2 の記録の `p4.measured_on` が `str(--out の親)` とちょうど同じこと（`precheck_problems`）。札の欄の
+  照合（`marker_field_problems`）でも、両時点の計った場所が同じことを確かめる（monitor の監督の前と受理の C3 も同じ照合を使う）
+- 記録の場所：`precheck` は、書く前（作る前）に、`--record` が clone（作業木。git の管理の場所を含む）とも本実行の `--out` とも
+  等しくなく、どちら向きにも包含しないことを、綴りと実の道の両方で確かめる（`_overlaps`）。当たれば 2 で何も作らない。launch の
+  側の五つの場所の重なりの確かめ（`launch_path_problems`）は前のまま
+- テスト：札の前の拒否に 4 件（基準内の書き換え、計った場所だけが違う（比べる SHA-256 も書き換えた後の値にして、計った場所の
+  確かめだけで止まることを見る）、比較値の欠落、違う比較値）を足し、それぞれその理由で止まり、push・monitor・札・試みの印がすべて
+  0 であることを確かめる。記録の場所の 6 件（--out と等しい・--out の中・--out を含む・作業木の中・git の管理の場所の中・作業木への
+  symlink を通る）で、2 で何も作らず、作業木・git の管理の場所・走らせる場所が変わらないこと。札の欄の照合に、両時点の計った場所の
+  違い 1 件
+
+### ② 同じ引数での再呼び出しの分類
+
+- `launch` は、`--repo` が別名を含まず安全に確かめられるとき、ほかのどの確かめよりも先に、この clone の試みの印を見る。印が
+  あれば 9（push も monitor の起動もしない）。先の monitor が作った `--record` と、子が `--out` に残した出力があり、引数がちょうど
+  同じでも、2 にならない
+- 2 は「この呼び出しは札の取得に進まなかった」ことだけを表し、先の呼び出しの消費・成否不明を覆さない（§3）。変更文書 §7 の
+  中断・不明・不受理の時の案Ⅰは変えない
+- 印を先に見るため、道の確かめより前に、その clone の道具を読み込み、`git rev-parse --absolute-git-dir`（読むだけ。保守を止める
+  指定つき）を一度行う。前の版でも、道の確かめが通った後に同じことをしていた
+- テスト：先の呼び出しが 0（monitor が記録の場所を作り、--out に出力が残る）・8・札の後の途切れ・7 の 4 件で、ちょうど同じ引数の
+  再呼び出しが 9 で、push と monitor の回数と試みの印のバイトが変わらないこと。印がなければ、残った記録と出力だけで道の確かめが
+  2 になることも確かめる（9 が先に来ることの対照）。偽の monitor は、本物と同じく記録の場所を作れるようにした（`record_made`）
+
 ## 3. 札の前後の終了の値と運用（再挑戦しない）
 
 | 終了の値 | 意味 | 扱い |
 | --- | --- | --- |
-| 2 | 札の前の拒否。push も monitor の起動もしていない | 未消費。続けるかは新しい判断 |
+| 2 | この呼び出しは札の取得に進まなかった（札の前の拒否）。push も monitor の起動もしていない | この呼び出しは消費していない。先の呼び出しの消費・成否不明は覆さない。続けるかは新しい判断 |
 | 6 | 札を取れなかった（既にある・変化なし・拒まれた・取り合いに負けた）。この呼び出しは起動しない | 勝った側の受理に影響しない。再挑戦しない |
 | 7 | 札の取得の成否か、今回作ったことを確かめられない | 起動したものとして扱い、再挑戦せず案Ⅰで終える（正本に札が見えなくても） |
 | 8 | 札を今回取り、本実行用の monitor（計測の口）を起動した後に、monitor が子の study3.py を起動する前に拒否した | 消費済み（monitor は起動済み、study3.py は起動していない）。monitor の external.json の決めた欄で事実を記録する。再挑戦しない |
-| 9 | この clone で札の取得を既に試みた（試みの印がある） | 同じ clone の再試行を拒む（push しない） |
+| 9 | この clone で札の取得を既に試みた（試みの印がある）。ほかのどの確かめよりも先に見るので、先の monitor の記録や出力が残っていて引数が同じでも 9 | 同じ clone の再試行を拒む（push も monitor の起動もしない） |
 | 例外 | 札の後に途切れた | 起動したものとして扱い、再挑戦しない |
 
 - 6・7・8・9・例外のどれでも、その場で止め、終了の値（と、あれば monitor の external.json の決めた欄）だけを報告する。どの clone・
@@ -170,59 +206,76 @@
 
 ## 4. 開発時のテストの計画（別の承認の後にだけ行う）
 
-この PR では行わない。承認を受けたら、次の範囲と手順だけで一度行い、結果（件数・通らなかったテストの名前）を報告する。事前の
-確かめで FAIL や不明が出た時点で止め、確かめの方法に問題があっても、判断を受けるまでやり直さない。
+この版では行わない。承認を受けたら、次の範囲と手順だけで一度行い、結果を報告する。事前の確かめで FAIL や不明が出た時点で止め、
+確かめの方法に問題があっても、判断を受けるまでやり直さない。前の版（`23370e1`）で行った 1 回の記録は §4.8。
 
 ### 4.1 範囲
 
-- 走らせる：`study3_capacity2_devtest_nodes.txt` に書いた 182 の関数だけ（`test_k4_study3_0045.py` 96、`test_k4_recheck_0045.py`
-  45、`test_k4_study3_capacity2_0045.py` 41。AST から静的に作った一覧。パラメータを持つ関数は、その全部の場合。パラメータの定義から
-  の静的な見込みは 160 ＋ 135 ＋ 118 ＝ 413 件で、集めた数ではない）
-- 一覧の SHA-256：`db102460c09dbbd172d34ae27e59dcef3dc17bafa4d939149b91d59c03be6ccb`（PR の head の blob と同じであることを、走らせる
+- 走らせる：`study3_capacity2_devtest_nodes.txt` に書いた 184 の関数だけ（`test_k4_study3_0045.py` 96、`test_k4_recheck_0045.py`
+  45、`test_k4_study3_capacity2_0045.py` 43。AST から静的に作った一覧。パラメータを持つ関数は、その全部の場合。パラメータの定義から
+  の静的な見込みは 160 ＋ 135 ＋ 133 ＝ 428 件で、集めた数ではない）
+- 一覧の SHA-256：`55ad301b5f666102b14dc0da8eb8dba1f84b16955dc562e0e9a3d7d4e6b04231`（PR の head の blob と同じであることを、走らせる
   前に確かめる）
+- 作り方：三つのファイルの最上位の `test_` の関数を AST の順に並べ、除く 3 関数を外す。同じ作り方で `23370e1` の三つのファイルから
+  作ると、前の一覧（SHA-256 `db102460c09dbbd172d34ae27e59dcef3dc17bafa4d939149b91d59c03be6ccb`、182 関数、160 ＋ 135 ＋ 118 ＝ 413 件）
+  とバイトまで同じになる（その版の 1 回は 413 passed で、見込みと合った）
+- **前の一覧との差**
+  - `test_k4_study3_0045.py`・`test_k4_recheck_0045.py`：`23370e1` と同じバイト。関数・件数とも変わらない
+  - `test_k4_study3_capacity2_0045.py`：残件①②の回帰テストとして、関数を 2 つ足した
+    （`test_commands_2_refuses_a_record_place_overlapping_the_tree_or_the_out` 6 件、
+    `test_the_same_arguments_after_an_attempt_end_with_9_before_the_left_record_and_out` 4 件）。既存の 2 関数に場合を足した
+    （`test_a_refusal_before_the_marker_pushes_nothing_and_starts_nothing` に 4 件、
+    `test_every_marker_field_is_checked_not_only_its_presence` に 1 件）。41 → 43 関数、118 → 133 件
+  - 全体で 182 → 184 関数、413 → 428 件（＋15 件、＋3.6％）。消した・名前を変えた関数はない
 - 除く（OP1 で全体に対して走らせる）：`test_k4_study3_0045.py` の
   `test_the_contract_runner_expects_the_names_of_the_seed_module`（子の pytest で合成の seed のテストの名前を集める）、
   `test_the_seed_module_uses_only_unused_contract_numbers`（合成の seed のテストを読み込む）、
   `test_every_mention_of_the_contract_range_is_a_known_path`（リポジトリ全体の `git grep`）
-- 走らせない：合成の seed のテスト、OP1 の組①・②、ほかのテスト、全体のテスト
+- 走らせない：合成の seed のテスト、OP1 の組①・②、`test_k4_gate_0045.py`、ほかのテスト、全体のテスト
 
 ### 4.2 場所と書き出し
 
-- 事前の確かめ：`df -B1 /home/claude` の空きが 1,200,000,000 以上（一時の最大の見込みの 2 倍）。`/tmp/pytest-of-root` の名前の一覧
-  （中身を読まない）を記録する
+- 事前の確かめ：`df -B1 --output=avail /home/claude` の空きが **3,000,000,000 以上**（§4.4 の一時の見込み 1.5 GB の 2 倍）。
+  `/tmp/pytest-of-root` の名前の一覧（中身を読まない）を記録する
 - 専用の場所：`mktemp -d /home/claude/cap2-devtest.XXXXXX`（0700）。作った直後に、実の道・所有・0700・装置番号・inode を記録し、
   `/home/claude` と同じ装置であることを確かめる。中に `export/`・`tmp/`（0700。中に何もない）・`log/` を作る。pytest の基底は
   `<専用>/tmp/basetemp-dev`（まだない場所）
-- 書き出し：PR の head の commit から、まず `git archive -o <専用>/export.tar <commit> -- src pyproject.toml tests/anima_test_support.py
-  tests/integration experiments/0045_k4_forward_gate experiments/0042_as2b_rule_weight_transplant experiments/as1_closed_loop
-  experiments/as2b_choice experiments/0012_passive_world experiments/0038_as2b_forward_gate` の終了の値が 0、次に
-  `tar -xf <専用>/export.tar -C <専用>/export` の終了の値が 0 であることを、それぞれ確かめる（どちらかが 0 でなければ止める）。
-  作業木を作らない・切り替えない。主の clone の index と作業木に触れない。追跡されたファイルの大きさの和は約 37 MB
+- 書き出し：PR の head の commit から、まず `git -c gc.auto=0 -c maintenance.auto=false -c core.fsmonitor=false archive -o
+  <専用>/export.tar <commit> -- src pyproject.toml tests/anima_test_support.py tests/integration experiments/0045_k4_forward_gate
+  experiments/0042_as2b_rule_weight_transplant experiments/as1_closed_loop experiments/as2b_choice experiments/0012_passive_world
+  experiments/0038_as2b_forward_gate` の終了の値が 0、次に `tar -xf <専用>/export.tar -C <専用>/export` の終了の値が 0 であることを、
+  それぞれ確かめる（どちらかが 0 でなければ止める）。作業木を作らない・切り替えない。主の clone の index と作業木に触れない。
+  前の版の書き出しは、通常のファイルの大きさの和で 36,578,165 B
 - 書き出しは git の管理の情報を持たないので、リポジトリ全体の検証には使わない（§4.1 の除いた三つ）
 
 ### 4.3 環境と命令
 
 - 環境は `env -i` で作り、決めた値だけを置く：`PATH`・`HOME`・`LC_ALL=C.UTF-8`・`TMPDIR=<専用>/tmp`・
   `PYTEST_DEBUG_TEMPROOT=<専用>/tmp`・`PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`・`PYTHONDONTWRITEBYTECODE=1`・`PYTHONNOUSERSITE=1`・
-  `GIT_CONFIG_COUNT=3`（`gc.auto=0`・`maintenance.auto=false`・`core.fsmonitor=false`）・`ANIMA_0045_TEMP_GUARD={"tmpdir":
-  "<専用>/tmp", "basetemp": "<専用>/tmp/basetemp-dev", "status": "<専用>/tmp/temp-guard-dev.json", "phase": "dev"}`。
-  `PYTEST_ADDOPTS`・`PYTHONPATH` は置かない
-- 子の確かめ（走らせる前）：同じ環境の `python3 -I -c 'import tempfile; print(tempfile.gettempdir())'` が `<専用>/tmp` と同じで、
+  `GIT_CONFIG_COUNT=3`（`gc.auto=0`・`maintenance.auto=false`・`core.fsmonitor=false`。キーと値まで明示）・
+  `ANIMA_0045_TEMP_GUARD={"tmpdir": "<専用>/tmp", "basetemp": "<専用>/tmp/basetemp-dev", "status":
+  "<専用>/tmp/temp-guard-dev.json", "phase": "dev"}`。`PYTEST_ADDOPTS`・`PYTHONPATH`・`PYTHONOPTIMIZE` は置かない
+- **`-B` の明示**：`-I`（隔離のモード）の下では `PYTHON*` の環境変数は読まれない。前の版では `PYTHONDONTWRITEBYTECODE` が効かず、
+  書き出しの中に `__pycache__` が 20 ディレクトリ、2,871,944 B できた。そこで、隔離のモードは保ったまま、起動の手順と exec の後の
+  pytest の両方に `-B` を明示し、起動の手順の中で `sys.flags` の両方を確かめる。環境の `PYTHONDONTWRITEBYTECODE`・
+  `PYTHONNOUSERSITE` は、`-I` なしで起動される孫の python のために残す。凍結した口（`run_contract_seeds.py`）は変えない
+- 子の確かめ（走らせる前）：同じ環境の `python3 -I -B -c 'import tempfile; print(tempfile.gettempdir())'` が `<専用>/tmp` と同じで、
   その後 `<専用>/tmp` が空。違えば止める
-- 起動（`<専用>/export` で、同じ環境）：次の小さな起動の手順を `python3 -I` で実行し、一覧を一度だけ読んで確かめた配列だけを
+- 起動（`<専用>/export` で、同じ環境）：次の小さな起動の手順を `python3 -I -B` で実行し、一覧を一度だけ読んで確かめた配列だけを
   pytest に渡す。どれかが合わなければ、pytest を起動せずに終了の値 3 で止める
 
 ```python
 import ast, hashlib, os, re, sys
-WANT_SHA = "db102460c09dbbd172d34ae27e59dcef3dc17bafa4d939149b91d59c03be6ccb"
+WANT_SHA = "55ad301b5f666102b14dc0da8eb8dba1f84b16955dc562e0e9a3d7d4e6b04231"
 FILES = ("test_k4_study3_0045.py", "test_k4_recheck_0045.py", "test_k4_study3_capacity2_0045.py")
 path = "experiments/0045_k4_forward_gate/study3_capacity2_devtest_nodes.txt"
 try:
+    assert sys.flags.isolated and sys.flags.dont_write_bytecode   # 起動側の -I と -B
     raw = open(path, "rb").read()                       # 一度だけ読む
     nodes = raw.decode("utf-8").split("\n")
     assert hashlib.sha256(raw).hexdigest() == WANT_SHA and nodes[-1] == ""
     nodes = nodes[:-1]
-    assert len(nodes) == 182 and len(set(nodes)) == 182
+    assert len(nodes) == 184 and len(set(nodes)) == 184
     form = re.compile(r"^tests/integration/(" + "|".join(re.escape(f) for f in FILES) + r")::(test_[A-Za-z0-9_]+)$")
     defined = {f: {n.name for n in ast.parse(open("tests/integration/" + f, encoding="utf-8").read()).body
                    if isinstance(n, ast.FunctionDef)} for f in FILES}
@@ -231,7 +284,7 @@ try:
         assert m and m.group(2) in defined[m.group(1)]
 except Exception:
     sys.exit(3)                                         # pytest を起動しない
-os.execv(sys.executable, [sys.executable, "-I", "-m", "pytest", "-q", "-p", "no:cacheprovider", "-o", "addopts=",
+os.execv(sys.executable, [sys.executable, "-I", "-B", "-m", "pytest", "-q", "-p", "no:cacheprovider", "-o", "addopts=",
                           "--rootdir", os.getcwd(), "-c", os.path.join(os.getcwd(), "pyproject.toml"),
                           "--basetemp=" + os.environ["TMPDIR"] + "/basetemp-dev", *nodes])
 ```
@@ -242,11 +295,21 @@ os.execv(sys.executable, [sys.executable, "-I", "-m", "pytest", "-q", "-p", "no:
 
 ### 4.4 ディスクの見込み
 
-- P1 の確定の空き：3,897,229,312 バイト（2026-12-19 23:02:24 JST）。W の残り 92,053,760。容量の試験の 3.45 GB に対する余裕は
-  355,175,552
-- 一時の最大：600 MB 以下と見込む（見積もりで、測っていない。前回の開発時のテストの残り約 420 MB、書き出し約 37 MB、新しいテストの
-  一時の正本）。一時の最大のあいだは余裕を下回るが、片付けの後に戻すので、容量の試験の時の余裕には残らない
-- 残り：片付けの後は 0 を目標とする。420 MB が残ると 64,824,448 バイト不足するので、片付けは必須
+| 項目 | 前の版の計画 | この版の計画 |
+| --- | --- | --- |
+| 一時の最大の見込み | 600 MB（測っていない。撤回） | **1.5 GB**（観測した空きの減りに約 42％の余裕） |
+| 事前の空きの条件 | 1,200,000,000 以上（撤回） | **3,000,000,000 以上**（見込みの 2 倍） |
+| 片付けの後の復帰 | 事前から 1 MiB 以内 | 同じ。超えたら再試行せず、止めて報告する |
+
+- 根拠：`23370e1` の 1 回で、事前から片付けの直前までに空きが 1,053,323,264 B 減った（書き出しと `__pycache__` を含む。実行中の
+  最大は測っていない）。1.5 GB はその約 1.424 倍で、従来の「事前は見込みの 2 倍」を当てて 3.0 GB とする（判定 #7882566785 の目安）
+- 前の版との対象の差：件数が 3.6％増える（§4.1）。`-B` で `__pycache__`（約 2.9 MB）はできない。どちらも余裕の中と見るが、実行中の
+  最大を測っていないので、見込みは仮定のまま
+- W：16:14:17 JST の W の残額は 79,200,512（判定 #7882566785。P1 から事前までの 11,599,872 と、前回の復帰差 1,253,376 を一度だけ
+  計上）。実空き − W の残額 ＝ 3,805,175,552、P1 の比較の 3,450,000,000（組①の一時物 420 MB と転用 6 件の未発生分を含む）に対し ＋355,175,552
+- 一時の最大のあいだは、この余裕を下回る（実空きが 1.5 GB 減れば、実空き − W の残額は約 2.3 GB）。片付けの後に戻すので、容量の
+  試験の時の余裕には残らない。戻らない分は、1 MiB 以内でも、判定の側で変更文書 §9.5 に従って W に計上する
+- 参考：16:14:17 の実空き 3,884,376,064 は事前の条件を満たすが、走らせる直前に計り直す
 
 ### 4.5 片付け
 
@@ -255,10 +318,89 @@ os.execv(sys.executable, [sys.executable, "-I", "-m", "pytest", "-q", "-p", "no:
   主の clone の `git worktree list` にその場所の中のものがないことを確かめる。一つでも合わない・確かめられないなら止めて報告する
 - 消すのは、作った時に記録した一つの場所だけ（接頭辞では決めない）。ほかの一時のファイル・`/tmp/pytest-of-root`・保全物・作業木には
   触れない
-- `df -B1 /home/claude` を片付けの直前と直後に取り、直後の空きが、走らせる前の空きから 1 MiB 以内に戻ることを確かめる。戻らなければ
-  報告して止める
+- `df -B1 --output=avail /home/claude` を片付けの直前と直後に取り、直後の空きが、走らせる前の空きから 1 MiB 以内に戻ることを
+  確かめる。戻らなければ報告して止める
 
-### 4.6 承認が要るもの
+### 4.6 補助の記録（置き場と取る値）
 
-§4.1 の 182 の関数の collect と実行、専用の場所の作成と削除、その前後の `df` と `/tmp/pytest-of-root` の名前の一覧。通らないテストが
-あれば、通らなかった名前と、seed を使わないテストの出力から分かる原因だけを報告し、直す PR の版と再実行は別の判断を受ける。
+- 置き場：専用の場所の外の `/home/claude/cap_prep/devtest-<head の先頭 12 字>/`（片付けで消えない）。事前の `df` を取る前に、空の
+  ディレクトリとして作る。中のファイルは 3 つまで（`before.txt`・`identity.txt`・`after.txt`。追記で書く）。テストの出力・封印・
+  seed の値・環境の全体は書かない
+- 取る値
+  - `before.txt`（事前）：head・main・一覧の SHA-256、`df` の空き（時刻つき）、`/tmp/pytest-of-root` の直下の名前、主の clone の
+    `git worktree list`、正本の claims の数
+  - `identity.txt`（作った直後と、片付けの直前）：専用の場所の実の道・所有・モード・装置番号・inode
+  - `after.txt`（走らせた後・片付けの直前・直後）：終了の値、pytest の最後の要約の 1 行、ガードの成否の file の中身、
+    `/tmp/pytest-of-root` の直下の名前、片付けの直前・直後の `df`（時刻つき）、下の大きさ
+- 大きさ（走らせた後、片付けの前。専用の場所の中だけ）：見かけの大きさ ＝ 通常のファイルの `st_size` の和
+  （`find -P <場所> -type f -printf '%s\n'` の和。ディレクトリの項目とブロックの割り当てを含まない）と、割り当て ＝
+  `du -sB1 -x -P <場所>`。対象は `export.tar`・`export/`・`tmp/`・`log/` と専用の場所の全体、`export/` の中の `__pycache__` の数と
+  和。どれも実行中の最大ではない
+- 補助の記録の 3 つのファイルは事前の `df` の後に書くので、復帰差に含まれる（割り当てが各 4 KiB なら合わせて 12 KiB で、1 MiB に
+  比べて小さい）。結果の報告の下書きは、片付けの直後の `df` の後に書く
+
+### 4.7 承認が要るもの
+
+§4.1 の 184 の関数の collect と実行、専用の場所の作成と削除、補助の記録の場所の作成と §4.6 の値の取得、その前後の `df` と
+`/tmp/pytest-of-root` の名前の一覧。通らないテストがあれば、通らなかった名前と、seed を使わないテストの出力から分かる原因だけを
+報告し、直す PR の版と再実行は別の判断を受ける。
+
+### 4.8 前の版（`23370e1`）で行った 1 回の記録
+
+- 許可は第 3 回審査 #6428624930、報告は [#7882460909](https://github.com/ushinonaruki/anima-ll/pull/234#issuecomment-7882460909)、
+  判定は #7882566785
+- 結果：1 回の起動、終了の値 0、413 passed（392.33 秒）、失敗・エラー・skip・xfail なし。子のガード `{"ok": true, "phase":
+  "dev"}`。旧 `/tmp/pytest-of-root` の直下の名前は変わらない。専用の場所の 1 件だけを片付けた
+- 空き：事前 3,885,629,440 → 片付けの直前 2,832,306,176 → 直後 3,884,376,064。復帰差 −1,253,376 B（1 MiB を 204,800 B 超過）。
+  原因は不明（調べていない）
+- 小さな記録 4 件（専用の場所の外。私の作業用の場所 `/home/claude/cap_prep/` の直下）
+
+| ファイル | 用途 | 大きさ | 書いた時刻（JST） |
+| --- | --- | ---: | --- |
+| `devtest_pre_worktrees.txt` | 事前の、主の clone の worktree の一覧（21 件の道だけ） | 679 B | 16:06:29 |
+| `devtest_dir.txt` | 作った専用の場所の道 | 33 B | 16:06:29 |
+| `devtest_identity.txt` | 作った直後の同一性（実の道・uid・モード・装置番号・inode・種類） | 90 B | 16:06:29 |
+| `devtest_identity_now.txt` | 片付けの直前の同一性（同じ欄） | 90 B | 16:13:55 |
+
+  - 大きさと時刻は、この提出のために作業用の場所を `ls -l` で読んだ値。中身は私が書いた記録だけで、新しい計量はしていない
+  - 4 件とも、事前の `df`（16:06:18）の後、片付けの直後の `df`（16:14:17）の前に書いた。割り当てが 1 件 4 KiB なら合わせて
+    16,384 B で、復帰差の約 1.3％にとどまる（割り当ての単位は確かめていない）。残りの差の原因は不明のまま
+  - ほかに作業用の場所に書いた結果の報告の下書きは 16:15:12 で、片付けの直後の `df` より後。pytest は、このセッションの道具の
+    背景の実行で起こした。その実行の出力のファイルは道具の側の場所にあり、場所と大きさは手元の記録にない（不明）
+- 補足の大きさ（走らせた後、片付けの前に取った見かけの値。どれも専用の場所の中）：全体 662,382,362、`export.tar` 37,335,040、
+  `export/` 39,450,109（走らせる前は 36,578,165）、`tmp/` 585,594,592
+  - 取り方：手元に残る記録に、正確な命令の列はない（不明）。値の関係からは、通常のファイルの `st_size` の和（ディレクトリの
+    項目とブロックの割り当てを含まない）と判断できる。走らせる前の `export/` が、書き出し元のファイルの大きさの和（第 3 回審査の
+    36,578,165 B）とちょうど同じで、全体は三つの和より 2,621 B 大きいだけ（その内訳は記録にない）
+  - `export/` の増え 2,871,944 B は、`__pycache__` の 20 ディレクトリの中のファイルの和と同じ
+  - 空きの減り 1,053,323,264 と見かけの和 662,382,362 の差は、ブロックの割り当てなどと見られるが、測っていない。この差から、
+    専用の場所の残りや、専用の場所だけの使用量は決まらない
+
+## 5. OP1 の組①の見通し（計画だけ。判定 #7882566785 の 3）
+
+- **対象**：今の `CONTRACT_SUITE` の 9 ファイル（`study3.py` L139–144）。旧い組①は 8 ファイル（base の main と同じ。手引き §6.1）で、
+  手引き §11 で `test_k4_study3_capacity2_0045.py` を足した。開発テストの 3 ファイルとの共通は 2 つ（`test_k4_study3_0045.py`・
+  `test_k4_study3_capacity2_0045.py`）。`test_k4_recheck_0045.py` は組①に入らず、組①のほかの 7 ファイルは開発テストに入らない
+- **開発テストの空きの減りを、そのまま組①に充てない。** 分かっている値は二つだけ：旧い組①（8 ファイル）の一時の場所の報告値
+  約 420,000,000（R1 L471。見かけの大きさで、ブロックの割り当ては不明）と、開発テスト（3 ファイル。書き出しを含む）の空きの減り
+  1,053,323,264
+- **見込み T1（計画の仮定）＝ 1.5 GB**：二つの和 1,473,323,264 を切り上げた値。共通の 2 ファイルの重なり・検算のテスト・書き出しを
+  含む点で多めに、旧い 420 MB のブロックの割り当ての差と、旧い組①の後に変わったテストの増えを含まない点で少なめになりうる。
+  実測ではない
+- **共通の前提**：16:14:17 の W の残額 79,200,512、実空き − W の残額 ＝ 3,805,175,552。従来の他の仮定（O1・O2 各 25,000,000、
+  K・S・Rm、転用 6 件の未発生分 6 × 50,000,000）は固定
+
+| 項目 | A 組①の一時物を残す | B 受理の後に整理できる（変更文書 §9.4） |
+| --- | --- | --- |
+| 前提 | 一時物は装置に残る | OP1 の承認の記録で、新しい組①の一時の場所を前もって「記録でない一時物」と定めた場合だけ。組①の受理の後に、§9.4 の確かめを経て、その場所だけを整理する。戻った量を残す量に一度だけ反映する |
+| P2 の比較（実空き − W の残額） | 3,450,000,000 以上（2,680,000,000 ＋ O1・O2 50,000,000 ＋ 組① 420,000,000 ＋ 転用 300,000,000） | 3,030,000,000 以上（組①の一時物を残す量に入れない） |
+| 今の値に対する余裕 | ＋355,175,552 | ＋775,175,552 |
+| 組①の一時物の上限 | 残せるのは 775,175,552 まで（420,000,000 ＋ 355,175,552） | 残す量の比較には入らない。一時の最大が装置に収まることを、運用の確かめで担保する |
+| 運用の確かめ（OP1 の直前） | 実空き ≥ 2 × T1 ＝ 3,000,000,000 | 同じ |
+| T1 ＝ 1.5 GB での見通し | 上限を 724,824,448 超える。P2 で OP1 をしない見込み。成り立たせるには、その分の R の追加が要る | P2 は成り立つ。運用の確かめも、16:14:17 の実空き 3,884,376,064 なら満たす（直前に計り直す） |
+| 組①の後 | 実空きの差から、実際に残った量を記録する。775,175,552 を超えたら、次の段の前に表を計り直す | 整理の直前・直後の `df` で戻った量を記録する。戻らない分は残す量に一度だけ反映する |
+| 外れたとき | P2 で OP1 をしない。組①の後なら P3・P4 で起動の札を取らない | 運用の確かめを満たさなければ OP1 をしない |
+
+- どちらの場合も、OP1 の組①の実行、R の確保、組①の一時物の整理は承認されていない（B の整理も今回は承認されていない。計画だけ）
+- 組①は凍結の口（`run_contract_seeds.py` の子の pytest）で走るので、開発テストの `-B` は組①には及ばない。組①の後に作業木に
+  残るのは `__pycache__` などの生成物（S2 の仮割当の見込み）
