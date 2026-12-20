@@ -79,7 +79,8 @@ APPROVAL_KEYS = {"step", "prereg_id", "prereg_sha256", "go", "measurement_commit
                  "monitor_sha256", "recheck_files", "environment", "seeds", "contract_tests", "prior_acceptance"}
 INPUT_KEYS = ("main_sealed_sha256", "analysis_sealed_sha256", "result_sha256")
 CLAIM_KEYS = {"prereg_id", "prereg_sha256", "step", "status", "started_at", "measurement_commit", "head",
-              "approval_sha256", "go", "checked_files", "tool_files", "recheck_files", "environment", "inputs"}
+              "approval_sha256", "go", "checked_files", "tool_files", "recheck_files", "environment", "inputs",
+              "git_config"}
 INPUT_PROBLEMS = ("main_sealed", "analysis_sealed", "result_sha256", "identity")
 PUBLIC_KEYS = {"prereg_sha256", "step", "status", "result_sha256", "recheck_sha256", "mismatches", "input_problems"}
 SUPERVISE_AS = "analysis"      # monitor の _supervise の段の引数は、個体の記録の標本を取るか（測定の段か）だけに使われる
@@ -261,12 +262,16 @@ class Prepared:
     limits: "G.Limits"
     inputs: dict
     meta: dict
+    git_config: dict | None = None
 
 
 def prepare(fixed: dict, digest: str, out_dir: Path, ctx: "Context") -> Prepared:
     """札の前のすべての照合。どれかに当たれば AttemptRefused（札を作らない）。札の前には、入力のファイルのバイトを読まない
     （SHA-256 も取らない）：正本・承認・前の段の受理 → 検算の札・結末・形の分からない札 → 追跡されないファイル → 出力と入力の
     場所の形（名前と stat だけ）→ 正本の再照合。入力の期待の SHA-256 は、正本の本番と解析の結末から取り、札に結ぶ。"""
+    git_config = S3.git_config_of(ctx.git)                  # 最初の fetch の前に、自動の保守の停止の実効の値（§8）
+    if git_config is None:
+        raise AttemptRefused("道具の git で自動の gc・保守・fsmonitor が止まっていると確かめられない（最初の fetch の前）")
     seeds = S3.step_seeds("analysis", fixed)                # 解析と同じ本番の seed の記録を読む
     files = G.check_files(ctx.root, ctx.checked_files)
     if files["preregistration"] != digest:
@@ -327,7 +332,7 @@ def prepare(fixed: dict, digest: str, out_dir: Path, ctx: "Context") -> Prepared
             **inputs, "expected_meta": {"checked_files": files, "tool_files": tools,
                                         "measurement_commit": approval["measurement_commit"]}}
     return Prepared(seeds, files, tools, recheck, environment, head, approval, approval_sha, limits_for(fixed),
-                    inputs, meta)
+                    inputs, meta, git_config)
 
 
 # ---- worker（fork した子のプロセス。③ の run_worker_monitored の見張りの中） ---------------------------------------------
@@ -396,7 +401,7 @@ def run_recheck(decl: dict, fixed: dict, digest: str, out_dir: Path, ctx: Contex
                "started_at": G._now(), "measurement_commit": prep.approval["measurement_commit"], "head": prep.head,
                "approval_sha256": prep.approval_sha256, "go": prep.approval["go"], "checked_files": prep.files,
                "tool_files": prep.tools, "recheck_files": prep.recheck, "environment": prep.environment,
-               "inputs": prep.inputs}
+               "inputs": prep.inputs, "git_config": prep.git_config}
     ref = S3.claim_ref(STEP, digest)
     claim_commit = ctx.git.commit_files({"claim.json": G._json_bytes(payload)}, prep.head,
                                         f"claim 0045 study3 {STEP} {digest}")
@@ -522,7 +527,8 @@ def verify_completed(git, digest: str) -> tuple[list[str], dict | None, bytes | 
                 "measurement_commit": approval.get("measurement_commit"), "approval_sha256": approval_sha,
                 "go": approval.get("go"), "checked_files": approval.get("checked_files"),
                 "tool_files": approval.get("tool_files"), "recheck_files": approval.get("recheck_files"),
-                "environment": approval.get("environment"), "inputs": inputs_on_main(git, digest)}
+                "environment": approval.get("environment"), "inputs": inputs_on_main(git, digest),
+                "git_config": S3.GIT_SAFE_VALUES}
         if set(claim_payload) != CLAIM_KEYS or any(claim_payload.get(k) != v for k, v in want.items()) or \
                 claim_payload["inputs"]["result_sha256"] != record["public"]["result_sha256"]:
             problems.append("検算の札の中身（段・状態・事前登録・承認・GO・測定の commit・環境・ファイル・道具・入力）")
@@ -764,7 +770,8 @@ def acceptance(*, repo: Path, record: Path, out: Path, main_in: Path, analysis_i
         elif part.startswith("attempt") and attempt_n in local_raw:
             names_main.append(attempt_n)
     reportable = {k: ext.get(k) for k in MON.REPORTABLE_EXTERNAL} if ext_ok else None
-    acc = {"prereg_sha256": digest, "step": STEP, "outcome_class": cls, "accepted": cls == "accepted_completed",
+    acc = {"prereg_sha256": digest, "amendment_sha256": S3.AMENDMENT_SHA256, "step": STEP, "outcome_class": cls,
+           "accepted": cls == "accepted_completed",
            "tool_exit_code": tool_exit, "tool_status": tool_status, "failure_category": failure, "checks": checks,
            "limits_within": limits_within, "supervision": supervision, "external": reportable,
            "external_json_sha256": MON.sha256_bytes(ext_path) if ext_ok else None, "local_records": local_names,
@@ -863,7 +870,7 @@ def _completed_checks(git, repo, digest, ext, record, out, main_in, analysis_in,
             and git.out("ls-tree", "--name-only", claim_commit).split() == ["claim.json"] \
             and all(claim[k] == approval[k] for k in ("go", "measurement_commit", "environment", "checked_files",
                                                        "tool_files", "recheck_files", "prereg_sha256", "prereg_id")) \
-            and claim["inputs"] == inputs_on_main(git, digest) \
+            and claim["inputs"] == inputs_on_main(git, digest) and claim["git_config"] == S3.GIT_SAFE_VALUES \
             and claim["inputs"]["result_sha256"] == attempt["public"]["result_sha256"]
     except (TypeError, ValueError, KeyError, AttributeError, AttemptRefused):
         c["C5"] = False
