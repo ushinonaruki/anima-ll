@@ -473,9 +473,10 @@ os.execv(sys.executable, [sys.executable, "-I", "-B", "-m", "pytest", "-q", "-p"
   branch なので、受理した旧い組②の結果（札 `f65ddc50…` の `result.json`）が必ず当たる。命令に 2 か所、テスト名に 33 か所ある。
   凍結の照合は branch の名を落として道と数だけを返すので、口の側では、旧い記録とほかの同名のファイルを区別できない
 - **公開記録での確かめ**（2026-12-26。読むだけ）：正本の 229 本の branch の先端で、決めた道のほかに範囲の数が出るのは、この 1 件
-  だけだった。今回の組①の結果と、ほかの 4 枚の札には出ない
+  だけだった。今回の組①の結果と、ほかの 3 枚の札（組③・関門・旧い組①）には出ない
 - **直したこと**：`run_study3_contract.py` の組②の照合だけを、branch と commit を落とさない形にした（手引き §6.2）。区別するのは
-  `REVIEWED_RECORDS` の 1 件だけで、札の名・先端の commit・道・blob・中身の SHA-256 がすべて同じ出現に限る
+  `REVIEWED_RECORDS` の 1 件だけで、札の名・先端の commit・道・blob・中身の SHA-256 がすべて同じ出現に限る。最初の版（`838a651`）は
+  検索の失敗と途中の変化を見逃す場合があり、第 1 回審査を受けて直した（§6.5）
 - **採らなかった案**：`result.json` を決めた道に足す、claims を読む対象から外す、旧い札を動かす・消す、道と数にまとめた後に差し引く。
   口を変えずに `TOOL_FILES` の外の別の口から呼ぶ案も採らない（組①の作り直しは避けられるが、照合の動きが道具の同一性の外に出る）
 
@@ -486,27 +487,130 @@ os.execv(sys.executable, [sys.executable, "-I", "-B", "-m", "pytest", "-q", "-p"
 | `980d96f` の固定と、組①の受理 | **その版の結果として残る。** 新しい版には充てない | `run_group_problems` は、走らせた commit と測定の commit で `TOOL_FILES`・対象のテスト・`src` が同じことを求める。口と `test_k4_study3_0045.py` が変わる |
 | 測定の commit | 統合の後に固定し直す | `check_approval` は、測定の commit から HEAD までの変更を記録の JSON だけに限る |
 | 組② | 新しい GO で 53 件を一度 | 旧い組②の版（`a706823d`）とも、道具が違う |
-| 組① | 新しい GO で 9 ファイル全部を一度。件数の静的な見込みは 1,753 ＋ 21 ＝ 1,774 | 部分だけを走らせて、旧い結果と合わせることはできない |
+| 組① | 新しい GO で 9 ファイル全部を一度。件数の静的な見込みは 1,753 ＋ 40 ＝ 1,793（足した 10 関数） | 部分だけを走らせて、旧い結果と合わせることはできない |
 | 組③（#222 の 54 件） | 走らせ直さない。新しい測定の commit で同一性を照らす | `gate.py`・`run_contract_seeds.py`・K4 の runtime・seed のテスト・宣言を変えていない |
 | 凍結の道具・`src`・事前登録・変更文書・固定の設計・F1〜F3・R1・R2・OP1〜OP14 の判定 | 変えない | 差分は口・テスト・手引き・この文書の 4 ファイルだけ |
 | 段の承認の記録（`tool_files` など） | まだないので、直すものはない。作るときは新しい版の値を使う | — |
 
-**順の提案**：統合 → 測定の commit の固定 → **組② → 組①** → 組③の照合。組②が札の後で不成立になり、口をまた変えることになっても、
+**順**（第 1 回審査で採用）：この PR の修正・再審査・統合 → 測定の commit の固定 → **組② → 組①** → 組③の同一性の照合。組②が札の後で不成立になり、口をまた変えることになっても、
 組①の実行が無駄にならない。どの実行も、別の明示の GO の後だけ。
 
-### 6.3 この版では解けていないこと
+### 6.3 記録の置き場所と、残ること
 
-- 新しい組②の結果も、合否にかかわらず範囲の数を含む公開の記録になる。**一度で合格すれば支障はない。** 走らせ直すことになれば、
-  その記録も `REVIEWED_RECORDS` に足すので、口が変わり、測定の commit の固定と組①をやり直すことになる
-- 避ける案は、審査済みの記録の表を、main の記録の JSON（`approvals/` の直下）に移し、口が HEAD の記録を読む形。道具の同一性を
-  動かさずに足せる。ただし、表が道具の同一性の外に出るので、受理の審査の URL・札の中身との結び付きの照合を決める必要がある。
-  規則の変更に当たるので、この版には入れていない
+- **審査済みの記録の表は、口の中に固定する**（第 1 回審査で採用）。main の記録の JSON に移す案は採らない。表が道具の同一性の外に出て、
+  何を区別したかが、測定の版と結び付かなくなるため
+- 新しい組②の結果も、合否にかかわらず範囲の数を含む公開の記録になる。自動では区別しない。その後にもう一度組②を走らせるなら、独立の
+  審査を経て表に足し、測定の commit の固定と組①をやり直すことになる。**ここに書いたことは、走らせ直してよいという意味ではない**
 
 ### 6.4 確かめたこと（静的だけ）と、していないこと
 
 - 変えた Python の 2 ファイルの構文（`ast.parse`）と ruff（`--no-cache`）。指摘は、変える前と同じ 3 件だけ（どれもテストの、この
   変更の前からの行）
-- テストは 99 → 106 関数（足した 7 関数、静的な見込み 21 件）。既存のテストの関数は一つも変えていない。架空の小さな正本と架空の
-  範囲だけを使い、テストの名前に契約の範囲の数を入れない（組①の公開の結果に出て、組②の照合に当たるのを避ける）
+- テストは 99 → 109 関数（足した 10 関数、静的な見込み 40 件）。main `980d96f` にあったテストの関数は一つも変えていない。最初の版で
+  足した 7 関数（21 件）は、この版で書き直した。架空の小さな正本と架空の範囲だけを使い、テストの名前に契約の範囲の数を入れない
+  （組①の公開の結果に出て、組②の照合に当たるのを避ける）
 - テストを集めていない・走らせていない。口を起動していない。脳・seed を動かしていない。番号の算出・予約・照合、計量、測定の
   commit の固定、承認の記録、札の作成・変更・削除、既にある作業木の変更をしていない
+
+### 6.5 第 1 回審査（#6514154822）の 2 点と、直し
+
+| 指摘 | 最初の版（`838a651`）で起きること | 直し |
+| --- | --- | --- |
+| 1 検索の失敗を見逃す | `git grep` が終了の値 1・両方の出力が空、または 0 のまま行が欠けても、出現がないとみて通る。五つの欄の違いは、出現があるときだけ効く | 五つの欄のどれかが違えば、出現の有無によらず拒む。旧い結果の中身から直に読んだ数（35 か所）と、検索の結果の同じ札・commit・道の数を、まとめる前に重ねて比べ、同じでなければ拒む |
+| 2 途中の変化を見逃す | 取り直した時にだけ現れて消えた branch は、範囲の数がなければ通る | 取り直した後の追跡の ref が、「前に読んだ正本の一覧 ＋ 前から手元に残る、正本にない ref」とちょうど同じことを求める。検索の後にも、正本と追跡の両方を読み直す。残る ref は消さず、中身も読む |
+| 2 読み取りの警告を見逃す | 標準エラーを見るのは `git grep` だけ。ほかの命令は凍結の `out`・`remote_refs` を通り、終了の値が 0 なら標準エラーを捨てる | 照合に使う 6 種の命令（`ls-remote`・`fetch`・`for-each-ref`・`grep`・`rev-parse`・`cat-file`）を、終了の値と標準エラーの両方を見る一つの関数に通す。凍結の `gate.py`・`run_contract_seeds.py` は変えない |
+
+足したテスト（10 関数、静的な見込み 40 件）
+
+| 関数 | 件 | 確かめること |
+| --- | ---: | --- |
+| `test_the_scan_keeps_every_mention_of_the_frozen_scan_and_tells_only_the_reviewed_result_apart` | 1 | 凍結の照合と同じ出現を読む。正常なら通る |
+| `test_a_mention_outside_the_reviewed_claim_stays_unknown` | 5 | 同じ中身・同じ commit・似た中身・別のファイル・`/HEAD` で終わる名は未知のまま |
+| `test_a_reviewed_record_that_differs_in_any_field_is_refused` | 5 | 動いた・消えた・blob・SHA-256・道の違いは、どれも拒む |
+| `test_a_search_that_does_not_show_the_reviewed_result_is_refused` | 4 | 検索が空、旧い結果の全部が欠けて決めた道だけ、1 か所だけの欠け、欠けと中身の違いの組み合わせ |
+| `test_a_change_of_the_branches_seen_during_the_scan_is_refused` | 3 | 途中だけの追加、途中だけの移動、検索の後の追加（どれも範囲の数はない） |
+| `test_a_tracked_ref_left_from_before_is_kept_and_read` | 2 | 前から残る ref は、数がなければ通り、あれば未知。消さない |
+| `test_every_git_read_of_the_scan_must_succeed_without_a_word_on_stderr` | 12 | 6 種の命令 × 失敗・終了の値 0 の警告 |
+| `test_the_reviewed_records_name_one_exact_claim_file` | 1 | 表が 1 件で、形が正しい |
+| `test_a_scan_that_cannot_be_trusted_ends_with_2_and_nothing_collected_run_or_pushed` | 6 | 口の入口から。正常 1 件は集める 1・走らせる 1・push 2、異常 5 件は終了の値 2・0・0・0 と、拒んだ理由 |
+| `test_an_unknown_mention_refuses_the_seed_group_and_the_command_line_uses_the_scan` | 1 | 未知があれば終了の値 2・0・0・0。差し替えなしなら、この照合が使われる |
+
+- push は、札の一覧を前後で比べるのでなく、その呼び出しで git に渡した `push` の回数を数える
+- **確かめていないこと**：実物の旧い結果で、直に読んだ数と検索の数が同じになること。数え方は同じ形の式で、前後の字がどれも ASCII なので
+  同じになる見込み（前の提出と第 1 回審査のどちらの数え方でも 35 か所）だが、この版では実物に当てていない。違えば、口は走らせずに
+  止まる
+
+### 6.6 足したテストだけの開発確認の案（別の承認の後にだけ、一度行う）
+
+§4 の計画（186 関数）はそのままでは使わない。対象・環境・容量が違うので、次に置き換える。
+
+- **対象**：この PR の head の commit（提出の報告に書く）と、§6.5 の表の 10 関数だけ。2 ファイルの SHA-256 は、口が
+  `e76f90ef69d991238a855eb52349e32f66b7944960da9be084dcf8c581c7bbe0`、テストが
+  `468c83c7cdc4586fb7505044f6d112801c2d43880c3ac57896a130dec8d44326`。期待は 40 件。ほかのテスト、合成の seed のテスト、`test_every_mention_of_the_contract_range_is_a_known_path`
+  （リポジトリ全体の検索）は走らせない
+- **架空の正本だけ**：どのテストも `tmp_path` の中の bare の git だけを正本とする。環境に `GIT_ALLOW_PROTOCOL=file` を置き、手元の道の
+  ほかへの取得・送信を git に拒ませる。GitHub の API の照合は差し替えてあり、認証の値は環境に渡さない
+- **場所**：`mktemp -d /home/claude/pr235-devtest.XXXXXX`（0700）の中に `export/`・`tmp/`・`log/`。書き出しは §4.2 と同じ道の一覧の
+  `git archive`。作業木を作らない。S2・組①の出力・ほかの保全物を読み書きしない
+- **環境**：`env -i` に、`PATH`・`HOME`（アプリの git の保護と署名を変えないため、今の値のまま）・`LC_ALL=C.UTF-8`・`TMPDIR`・
+  `PYTEST_DEBUG_TEMPROOT`（どちらも `<専用>/tmp`）・`PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`・`PYTHONDONTWRITEBYTECODE=1`・
+  `PYTHONNOUSERSITE=1`・`GIT_ALLOW_PROTOCOL=file`・§4.3 の `GIT_CONFIG_*` の三つ・`ANIMA_0045_TEMP_GUARD`（区分 `dev`。子のガード）
+  だけ。Python は組①で使った専用の環境（`/home/claude/0045-deps-980d96f/venv/bin/python3`）を読むだけで使い、導入・更新をしない。
+  前後で、そのファイルの名・大きさ・更新の時刻の一覧が同じことを確かめる
+- **起動**（`<専用>/export` で一度だけ。`timeout -k 30 900` を付ける）：次を `python3 -I -B` で実行する。合わなければ pytest を起動せずに
+  終了の値 3
+
+```python
+import ast, hashlib, os, sys
+SHA = {"experiments/0045_k4_forward_gate/run_study3_contract.py": "e76f90ef69d991238a855eb52349e32f66b7944960da9be084dcf8c581c7bbe0",
+       "tests/integration/test_k4_study3_0045.py": "468c83c7cdc4586fb7505044f6d112801c2d43880c3ac57896a130dec8d44326"}
+TEST = "tests/integration/test_k4_study3_0045.py"
+NAMES = """
+test_the_scan_keeps_every_mention_of_the_frozen_scan_and_tells_only_the_reviewed_result_apart
+test_a_mention_outside_the_reviewed_claim_stays_unknown
+test_a_reviewed_record_that_differs_in_any_field_is_refused
+test_a_search_that_does_not_show_the_reviewed_result_is_refused
+test_a_change_of_the_branches_seen_during_the_scan_is_refused
+test_a_tracked_ref_left_from_before_is_kept_and_read
+test_every_git_read_of_the_scan_must_succeed_without_a_word_on_stderr
+test_the_reviewed_records_name_one_exact_claim_file
+test_a_scan_that_cannot_be_trusted_ends_with_2_and_nothing_collected_run_or_pushed
+test_an_unknown_mention_refuses_the_seed_group_and_the_command_line_uses_the_scan
+""".split()
+try:
+    assert sys.flags.isolated and sys.flags.dont_write_bytecode
+    data = {f: open(f, "rb").read() for f in SHA}
+    assert all(hashlib.sha256(data[f]).hexdigest() == h for f, h in SHA.items())
+    defined = {n.name for n in ast.parse(data[TEST]).body if isinstance(n, ast.FunctionDef)}
+    assert len(NAMES) == len(set(NAMES)) == 10 and set(NAMES) <= defined
+except Exception:
+    sys.exit(3)
+os.execv(sys.executable, [sys.executable, "-I", "-B", "-m", "pytest", "-q", "-p", "no:cacheprovider", "-o", "addopts=",
+                          "--rootdir", os.getcwd(), "-c", os.path.join(os.getcwd(), "pyproject.toml"),
+                          "--basetemp=" + os.environ["TMPDIR"] + "/basetemp-dev", *(f"{TEST}::{n}" for n in NAMES)])
+```
+
+- **合格の形**：終了の値 0、要約がちょうど 40 passed（失敗・エラー・skip・xfail なし）、`<専用>/tmp/temp-guard-dev.json` が
+  `{"ok": true, "phase": "dev"}`、`/tmp/pytest-of-root` の名前の一覧と専用の環境が前と同じ。組①には充てない
+- **容量（見込み。測っていない）**：書き出し 約 37 MB と tar 約 38 MB、`__pycache__` 約 3 MB、小さな正本 32 件 × 1 MB 以下、道具一式を写す
+  正本 7 件 × 5 MB 以下で、約 150 MB。余裕を見て **300 MB** と置き、直前の空き 600,000,000 B 以上を条件にする
+- **止める条件**：commit・SHA-256・環境・保全物・空きのどれかが合わない・読めない（起動しない）。900 秒を超えた、合格の形でない
+  （結果を報告し、走らせ直さない・直さない・片付けない）。通らないテストは、名前と、seed を使わない出力から分かる原因だけを報告する
+- **片付け**：合格の形のときだけ、§4.5 の確かめの後に、作った場所一つだけを消す。空きが 1 MiB 以内に戻らなければ、止めて報告する
+- **承認が要るもの**：上の 10 関数を集めて走らせること、専用の場所の作成と削除、前後の空きと名前の一覧の読み取り
+
+### 6.7 次の P2 で、二重に数えないための区別（試算。P2 は未判定）
+
+第 1 回審査の試算は 9,865,129,856 ＋ 942,374,912 ＋ 100,000,000 ＝ 10,907,504,768 B、組②の一時物も別に見れば ＋1,630,982,400 で
+12,538,487,168 B。値の成り立ちは次のとおりで、P2 の直前に見直す。
+
+| 費用 | 扱い |
+| --- | --- |
+| 旧い測定の版の作業木（S2）と専用の環境 | 支払い済み。実空きに反映されているので、足さない |
+| 旧い組①の出力と一時物 | 残しているので、実空きに反映済み。足さない |
+| 旧い組②の出力 | 今の環境の空きには関係しない（元の場所の存否は未確定のまま） |
+| 段の計画に入っている O1・O2（各 25,000,000） | 9,865,129,856 の中に入っている。新しい版で走らせ直す分と、旧い版で使った分のどちらに当たるかを、P2 の前に決めて一度だけ数える |
+| 新しい測定の版の作業木 | 942,374,912 を足す（S2 を動かさずに新しく作る場合） |
+| 依存 | 版が同じで今の専用の環境を読むだけなら 0。取り直すなら、その分を足す（試算に入っていない） |
+| 組①の一時物 1,630,982,400 | 9,865,129,856 の中に入っている。新しい組①の分として一度だけ数える |
+| 組②の一時物 | 試算では組①と同じ額を別に置く（53 件なので多めの仮定） |

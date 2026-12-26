@@ -16,8 +16,9 @@
   外部の受理の分類（決めた規則）と main に置く記録
 - 契約テストの口：既定の名前（集めるだけ）、完全性の判定、組①（--suite）・組②の、一つの組の一つの GO につき一度だけの札と結果、
   札の push の成否不明は未確定、範囲の既知の道。段の実行の時の OP1 は確定した記録だけを照らす（名前を集め直さない）
-- 組②の範囲の照合（小さな架空の正本と、架空の範囲）：全 branch の先端を凍結の照合と同じ出現で読む、審査済みの結果の札だけを
-  区別する、似た記録・動いた札・途中の変化・読めないものを通さない、未知があれば集める前に拒む
+- 組②の範囲の照合（架空の正本と、架空の範囲）：全 branch の先端を凍結の照合と同じ出現で読む、審査済みの結果の札だけを区別する、
+  五つの欄の違い・検索の空と欠け・一覧の途中の変化・どの git の読み取りの失敗と警告も通さない、前から手元に残る ref も読む。
+  拒んだときは、集める・走らせる・push がどれも 0 回
 - seed の範囲の手元の照合：許した根、祖先の symlink・ハードリンク・除外の実体を読まない
 """
 
@@ -2377,37 +2378,68 @@ def test_the_suite_is_run_once_per_go_and_recorded_on_its_own_claim(repo, capsys
     capsys.readouterr()
 
 
-# ---- 組②の範囲の照合：審査済みの旧い結果だけを、札の名・先端・道・中身で区別する（小さな架空の正本と、架空の範囲） ------------
+# ---- 組②の範囲の照合：審査済みの旧い結果だけを、札の名・先端・道・中身で区別する（架空の正本と、架空の範囲） ------------------
 
-FAKE_RANGE = (501, 509)                    # 架空の範囲。実物の契約の番号は使わない
-FAKE_KNOWN = frozenset({"known.md"})
+FAKE_RANGE = (770001, 770009)              # 架空の範囲。実物の番号のどの範囲でもない
+FAKE_KNOWN = frozenset({"known.md", "tests/integration/test_k4_study3_0045.py"})     # 決めた道とみなすもの（このファイルを含む）
 FAKE_CLAIM, FAKE_OTHER = "refs/heads/claims/old/f1", "refs/heads/claims/old/f2"
-FAKE_RESULT = b'{"command": ["X=501-509"], "tests": [["t::a[502]", "passed"], ["t::b[503-w]", "passed"]]}\n'
+FAKE_RESULT = (b'{"command": ["X=770001-770009"],\n "tests": [["t::a[770002]", "passed"],\n  ["t::b[770002-w]", "passed"],\n'
+               b'  ["t::c[770003]", "passed"]]}\n')
+FAKE_NUMBERS = [770001, 770002, 770002, 770003, 770009]
 REFUSED = (RC.G.AttemptRefused, G.AttemptRefused)           # 口が読む gate と、テストの git が読む gate（中身は同じファイル）
 
 
 def _put_branch(work: Path, ref: str, files: dict[str, bytes]) -> str:
-    """files だけを持つ commit を、架空の正本の ref に置く（作業木に触れない）。"""
+    """files だけを持つ commit を、架空の正本の ref に置く（作業木に触れない。手元の追跡の ref も進む）。"""
     commit = S3.Git(work).commit_files(files, _git(work, "rev-parse", "HEAD"), "fake")
     _git(work, "push", "--quiet", "--force", "origin", f"{commit}:{ref}")
     return commit
 
 
+def _put_record(work: Path):
+    """審査済みとみなす札を架空の正本に置き、その五つの欄を返す。"""
+    commit = _put_branch(work, FAKE_CLAIM, {"claim.json": b"{}\n", "result.json": FAKE_RESULT})
+    return RC.ReviewedRecord(FAKE_CLAIM, commit, "result.json", _git(work, "rev-parse", f"{commit}:result.json"),
+                             hashlib.sha256(FAKE_RESULT).hexdigest())
+
+
+def _watched(work: Path, before=None, after=None):
+    """呼んだ git の命令を控える git と、その控え。before(args) を命令の前に呼び、after(args, res) が返したもので応答を替える。"""
+    calls: list[str] = []
+
+    class Watched(S3.Git):
+        def run(self, *args, **kw):
+            calls.append(args[0])
+            if before:
+                before(args)
+            res = super().run(*args, **kw)
+            return (after(args, res) if after else None) or res
+    return Watched(work), calls
+
+
+def _answer(res, *, code=None, out=None, err=None):
+    """git の応答の一部だけを替えた写し。"""
+    return subprocess.CompletedProcess(res.args, res.returncode if code is None else code,
+                                       res.stdout if out is None else out, res.stderr if err is None else err)
+
+
+def _without(res, drop: Callable[[bytes], bool]):
+    return _answer(res, out=b"".join(x for x in res.stdout.splitlines(keepends=True) if not drop(x)))
+
+
 @pytest.fixture
 def scan_repo(tmp_path):
-    """架空の正本：main（決めた道 known.md と、語でない数だけの plain.md）と、審査済みとみなす札の branch。"""
+    """小さな架空の正本：main（決めた道 known.md と、語でない数だけの plain.md）と、審査済みとみなす札の branch。"""
     origin, work = tmp_path / "scan_origin.git", tmp_path / "scan_work"
     _git(tmp_path, "init", "--quiet", "--bare", "-b", "main", str(origin))
     _git(tmp_path, "init", "--quiet", "-b", "main", str(work))
-    (work / "known.md").write_text("range 501-509\n", encoding="utf-8")
-    (work / "plain.md").write_text("5010 x502y\n", encoding="utf-8")
+    (work / "known.md").write_text("range 770001-770009\n", encoding="utf-8")
+    (work / "plain.md").write_text("7700010 x770002y\n", encoding="utf-8")
     _git(work, "add", "-A")
     _git(work, "commit", "--quiet", "-m", "base")
     _git(work, "remote", "add", "origin", str(origin))
     _git(work, "push", "--quiet", "origin", "main")
-    commit = _put_branch(work, FAKE_CLAIM, {"claim.json": b"{}\n", "result.json": FAKE_RESULT})
-    return work, RC.ReviewedRecord(FAKE_CLAIM, commit, "result.json", _git(work, "rev-parse", f"{commit}:result.json"),
-                                   hashlib.sha256(FAKE_RESULT).hexdigest())
+    return {"work": work, "origin": origin, "record": _put_record(work)}
 
 
 def _unknown(git, *reviewed) -> list[tuple[str, str]]:
@@ -2415,20 +2447,20 @@ def _unknown(git, *reviewed) -> list[tuple[str, str]]:
 
 
 def test_the_scan_keeps_every_mention_of_the_frozen_scan_and_tells_only_the_reviewed_result_apart(scan_repo) -> None:
-    work, record = scan_repo
-    git = S3.Git(work)
-    found = RC.contract_mentions(git, RC.remote_heads(git), *FAKE_RANGE)
-    want = {("known.md", 501), ("known.md", 509), *(("result.json", n) for n in (501, 502, 503, 509))}
+    git, record = S3.Git(scan_repo["work"]), scan_repo["record"]
+    found = RC.contract_mentions(git, RC.refreshed_heads(git, RC.remote_heads(git)), *FAKE_RANGE)
+    want = {("known.md", 770001), ("known.md", 770009), *(("result.json", n) for n in FAKE_NUMBERS)}
     assert {(p, n) for _ref, _c, p, n in found} == set(G.scan_seed_mentions(git, *FAKE_RANGE)) == want
-    assert {(ref, c) for ref, c, p, _n in found if p == "result.json"} == {(record.ref, record.commit)}
+    assert [n for ref, c, p, n in found if (ref, c, p) == (record.ref, record.commit, record.path)] == FAKE_NUMBERS
+    assert RC.reviewed_numbers(git, record, *FAKE_RANGE) == FAKE_NUMBERS         # 検索とは別に、中身から読んだ数
     assert _unknown(git) == [("result.json", FAKE_CLAIM)]              # 審査済みの記録がなければ、旧い結果は未知
     assert _unknown(git, record) == []
 
 
 @pytest.mark.parametrize("change", ["same_content_elsewhere", "same_commit_elsewhere", "similar_content", "another_file",
-                                    "branch_named_like_head", "other_blob", "other_sha256", "other_path"])
-def test_a_mention_that_is_not_exactly_the_reviewed_result_stays_unknown(scan_repo, change) -> None:
-    work, record = scan_repo
+                                    "branch_named_like_head"])
+def test_a_mention_outside_the_reviewed_claim_stays_unknown(scan_repo, change) -> None:
+    work, record = scan_repo["work"], scan_repo["record"]
     want = [("result.json", FAKE_OTHER)]
     if change == "same_content_elsewhere":
         _put_branch(work, FAKE_OTHER, {"result.json": FAKE_RESULT})
@@ -2437,81 +2469,164 @@ def test_a_mention_that_is_not_exactly_the_reviewed_result_stays_unknown(scan_re
     elif change == "similar_content":
         _put_branch(work, FAKE_OTHER, {"result.json": FAKE_RESULT + b"\n"})
     elif change == "another_file":
-        _put_branch(work, "refs/heads/topic", {"notes.md": b"501 502 503 509\n"})
+        _put_branch(work, "refs/heads/topic", {"notes.md": b"770001 770002\n"})
         want = [("notes.md", "refs/heads/topic")]
-    elif change == "branch_named_like_head":
-        _put_branch(work, "refs/heads/topic/HEAD", {"notes.md": b"501\n"})
-        want = [("notes.md", "refs/heads/topic/HEAD")]
     else:
-        field, value = {"other_blob": ("blob", "0" * 40), "other_sha256": ("sha256", "0" * 64),
-                        "other_path": ("path", "claim.json")}[change]
-        record, want = record._replace(**{field: value}), [("result.json", FAKE_CLAIM)]
+        _put_branch(work, "refs/heads/topic/HEAD", {"notes.md": b"770001\n"})
+        want = [("notes.md", "refs/heads/topic/HEAD")]
     assert _unknown(S3.Git(work), record) == want
 
 
-@pytest.mark.parametrize("change", ["moved", "deleted"])
-def test_a_reviewed_claim_that_moved_or_vanished_stops_the_scan(scan_repo, change) -> None:
-    work, record = scan_repo
+@pytest.mark.parametrize("change", ["moved", "deleted", "other_blob", "other_sha256", "other_path"])
+def test_a_reviewed_record_that_differs_in_any_field_is_refused(scan_repo, change) -> None:
+    work, record = scan_repo["work"], scan_repo["record"]
     if change == "moved":
         _put_branch(work, FAKE_CLAIM, {"claim.json": b"{}\n", "result.json": b"{}\n"})      # 範囲の数がなくても止める
-    else:
+    elif change == "deleted":
         _git(work, "push", "--quiet", "origin", "--delete", FAKE_CLAIM)
-    with pytest.raises(REFUSED, match="審査済みの契約の結果の札"):
+    else:
+        field, value = {"other_blob": ("blob", "0" * 40), "other_sha256": ("sha256", "0" * 64),
+                        "other_path": ("path", "claim.json")}[change]
+        record = record._replace(**{field: value})
+    with pytest.raises(REFUSED, match="審査済みの契約の結果の(札|中身)"):
         _unknown(S3.Git(work), record)
 
 
-@pytest.mark.parametrize("when", ["before_the_fetch", "during_the_read"])
-def test_a_branch_that_changes_during_the_scan_stops_it(scan_repo, when) -> None:
-    work, record = scan_repo
+@pytest.mark.parametrize("missing", ["everything", "the_reviewed_file", "one_occurrence", "the_file_and_a_wrong_blob"])
+def test_a_search_that_does_not_show_the_reviewed_result_is_refused(scan_repo, missing) -> None:
+    """旧い結果は正しくあるのに、検索（git grep）の応答だけが空・欠けている。標準エラーは空のまま。"""
+    record, dropped = scan_repo["record"], []
 
-    class Racing(S3.Git):
-        def remote_refs(self, prefix):
-            refs = super().remote_refs(prefix)
-            return refs | {"refs/heads/gone": "0" * 40} if when == "before_the_fetch" else refs
+    def after(args, res):
+        if args[0] != "grep":
+            return None
+        if missing == "everything":
+            return _answer(res, code=1, out=b"")
+        if missing == "one_occurrence":
+            return _without(res, lambda x: b":result.json:770002" in x and not dropped and not dropped.append(x))
+        return _without(res, lambda x: b":result.json:" in x)          # 終了の値は 0 のまま、決めた道だけが残る
+    text = "検索の結果にそろっていない"
+    if missing == "the_file_and_a_wrong_blob":
+        record, text = record._replace(blob="0" * 40), "審査した値と違う"
+    with pytest.raises(REFUSED, match=text):
+        _unknown(_watched(scan_repo["work"], after=after)[0], record)
 
-        def run(self, *args, **kw):
-            res = super().run(*args, **kw)
-            if args[0] == "grep" and when == "during_the_read":
-                _put_branch(work, "refs/heads/late", {"notes.md": b"none\n"})                 # 範囲の数がなくても止める
-            return res
+
+@pytest.mark.parametrize("change", ["only_in_the_middle", "moved_in_the_middle", "after_the_search"])
+def test_a_change_of_the_branches_seen_during_the_scan_is_refused(scan_repo, change) -> None:
+    """正本の一覧は、照合の前と後で同じ。どの変化にも、範囲の数はない。"""
+    work, origin, record = scan_repo["work"], scan_repo["origin"], scan_repo["record"]
+    first = _put_branch(work, "refs/heads/topic", {"notes.md": b"none\n"})
+    second = _put_branch(work, "refs/heads/spare", {"notes.md": b"none either\n"})
+
+    def before(args):
+        if args[0] == "fetch" and change != "after_the_search":
+            ref, commit = ("refs/heads/late", first) if change == "only_in_the_middle" else ("refs/heads/topic", second)
+            _git(origin, "update-ref", ref, commit)
+
+    def after(args, res):
+        if args[0] == "fetch" and change == "only_in_the_middle":
+            _git(origin, "update-ref", "-d", "refs/heads/late")
+        elif args[0] == "fetch" and change == "moved_in_the_middle":
+            _git(origin, "update-ref", "refs/heads/topic", first)
+        elif args[0] == "grep" and change == "after_the_search":
+            _git(origin, "update-ref", "refs/heads/late", first)
     with pytest.raises(REFUSED, match="範囲の照合の間に"):
-        _unknown(Racing(work), record)
+        _unknown(_watched(work, before, after)[0], record)
+    if change != "after_the_search":
+        assert _git(origin, "for-each-ref", "--format=%(refname)", "refs/heads/late") == ""
 
 
-@pytest.mark.parametrize("command, code, err", [
-    pytest.param("ls-remote", 128, b"", id="ls-remote"), pytest.param("for-each-ref", 128, b"", id="for-each-ref"),
-    pytest.param("grep", 128, b"", id="grep"), pytest.param("grep", 0, b"error: unable to read", id="grep-partial"),
-    pytest.param("rev-parse", 128, b"", id="rev-parse"), pytest.param("cat-file", 128, b"", id="cat-file")])
-def test_anything_unreadable_stops_the_scan(scan_repo, command, code, err) -> None:
-    work, record = scan_repo
+@pytest.mark.parametrize("content, want", [pytest.param(b"none\n", [], id="without_the_numbers"),
+                                           pytest.param(b"770001\n", [("notes.md", "refs/heads/left")], id="with_the_numbers")])
+def test_a_tracked_ref_left_from_before_is_kept_and_read(scan_repo, content, want) -> None:
+    """正本から消えた branch の追跡の ref が、照合の前から手元に残っている。変化とはみなさず、消さずに中身を読む。"""
+    work, origin, record = scan_repo["work"], scan_repo["origin"], scan_repo["record"]
+    commit = _put_branch(work, "refs/heads/left", {"notes.md": content})
+    _git(origin, "update-ref", "-d", "refs/heads/left")
+    assert _unknown(S3.Git(work), record) == want
+    assert _git(work, "rev-parse", "refs/remotes/origin/left") == commit
 
-    class Broken(S3.Git):
-        def run(self, *args, **kw):
-            res = super().run(*args, **kw)
-            return subprocess.CompletedProcess(res.args, code, res.stdout, err) if args[0] == command else res
-    with pytest.raises(REFUSED):
-        _unknown(Broken(work), record)
+
+@pytest.mark.parametrize("command", ["ls-remote", "fetch", "for-each-ref", "grep", "rev-parse", "cat-file"])
+@pytest.mark.parametrize("how", ["failed", "warned"])
+def test_every_git_read_of_the_scan_must_succeed_without_a_word_on_stderr(scan_repo, command, how) -> None:
+    def after(args, res):
+        if args[0] == command:
+            return _answer(res, code=128) if how == "failed" else _answer(res, err=b"error: unable to read\n")
+        return None
+    git, calls = _watched(scan_repo["work"], after=after)
+    with pytest.raises(REFUSED, match=f"git {command} が失敗したか、読めないものを示した"):
+        _unknown(git, scan_repo["record"])
+    assert command in calls
 
 
 def test_the_reviewed_records_name_one_exact_claim_file() -> None:
-    record, = RC.REVIEWED_RECORDS
+    record, = RC.REVIEWED_RECORDS                                      # 空なら、検索が読めたことの確かめがなくなる
     assert S3.CLAIM_REF_FORM.match(record.ref) and record.ref.startswith(f"{S3.CLAIM_REF_PREFIX}/contract/")
     assert record.path == "result.json" and record.path not in RC.KNOWN_PATHS
     for value, length in ((record.commit, 40), (record.blob, 40), (record.sha256, 64)):
         assert len(value) == length and set(value) <= set("0123456789abcdef")
 
 
-def test_an_unknown_mention_refuses_the_seed_group_before_collecting(repo, capsys, monkeypatch) -> None:
-    called, claims = [], S3.Git(repo["work"]).remote_refs(f"{S3.CLAIM_REF_PREFIX}/contract")
+def _main_with_counts(repo, git, calls, out: str, **kw) -> tuple[int, int, int, int]:
+    """口の入口から走らせ、(終了の値, 集めた回数, 走らせた回数, push の回数) を返す（集める・走らせる子は偽物）。"""
+    names, collected, ran = sorted(RC.EXPECTED_NAMES), [], []
+
+    def collector(*args):
+        collected.append(1)
+        return _fake_collect(names)(*args)
+
+    def runner(*args):
+        ran.append(1)
+        return _fake_run(names)(*args)
+    code = RC.main(_rc_args(repo, repo["tmp"] / out), **(_rc_kw(repo, runner=runner, collector=collector, git=git) | kw))
+    return code, len(collected), len(ran), calls.count("push")
+
+
+@pytest.mark.parametrize("trouble, reason", [
+    pytest.param("none", "", id="none"), pytest.param("empty_search", "検索の結果にそろっていない", id="empty_search"),
+    pytest.param("wrong_blob", "審査した値と違う", id="wrong_blob"),
+    pytest.param("branch_only_in_the_middle", "範囲の照合の間に", id="branch_only_in_the_middle"),
+    pytest.param("listing_warned", "git ls-remote が失敗したか", id="listing_warned"),
+    pytest.param("tracking_warned", "git for-each-ref が失敗したか", id="tracking_warned")])
+def test_a_scan_that_cannot_be_trusted_ends_with_2_and_nothing_collected_run_or_pushed(repo, capsys, trouble, reason) -> None:
+    record, late = _put_record(repo["work"]), []
+    notes = _put_branch(repo["work"], "refs/heads/topic", {"notes.md": b"none\n"})
+    if trouble == "wrong_blob":
+        record = record._replace(blob="0" * 40)
+
+    def before(args):
+        if trouble == "branch_only_in_the_middle" and args[0] == "fetch":        # 取り直すたびに、別の名で一瞬だけ現れる
+            late.append(f"refs/heads/late{len(late)}")
+            _git(repo["origin"], "update-ref", late[-1], notes)
+
+    def after(args, res):
+        if trouble == "branch_only_in_the_middle" and args[0] == "fetch":
+            _git(repo["origin"], "update-ref", "-d", late[-1])
+        if (trouble, args[0]) == ("empty_search", "grep"):
+            return _answer(res, code=1, out=b"")
+        if (trouble, args[0]) in (("listing_warned", "ls-remote"), ("tracking_warned", "for-each-ref")):
+            return _answer(res, err=b"warning: something is missing\n")
+        return None
+    git, calls = _watched(repo["work"], before, after)
+
+    def scan(g, _first, _last):
+        return RC.unknown_contract_mentions(g, *FAKE_RANGE, known=FAKE_KNOWN, reviewed=(record,))
+    got = _main_with_counts(repo, git, calls, "m", seed_scan=scan)
+    assert got == ((RC.EXIT_ALL_PASSED, 1, 1, 2) if trouble == "none" else (RC.EXIT_REFUSED, 0, 0, 0))   # 札と結果の 2 回
+    assert reason in capsys.readouterr().err                           # ほかの確かめで拒んだのではない
+
+
+def test_an_unknown_mention_refuses_the_seed_group_and_the_command_line_uses_the_scan(repo, capsys, monkeypatch) -> None:
     unknown = [("docs/x.md", "refs/heads/a"), ("docs/x.md", "refs/heads/b")]
-    kw = _rc_kw(repo, collector=lambda *a: called.append(a)) | {"seed_scan": lambda g, a, b: unknown}
-    assert RC.main(_rc_args(repo, repo["tmp"] / "u"), **kw) == RC.EXIT_REFUSED
+    git, calls = _watched(repo["work"])
+    assert _main_with_counts(repo, git, calls, "u", seed_scan=lambda g, a, b: unknown) == (RC.EXIT_REFUSED, 0, 0, 0)
     err = capsys.readouterr().err
-    assert "docs/x.md" in err and "refs/heads/a" in err and called == []
-    assert S3.Git(repo["work"]).remote_refs(f"{S3.CLAIM_REF_PREFIX}/contract") == claims
+    assert "docs/x.md" in err and "refs/heads/a" in err
     seen = []                                                          # コマンドの口からは、上の照合をそのまま使う
     monkeypatch.setattr(RC, "unknown_contract_mentions", lambda g, a, b: seen.append((a, b)) or [])
-    assert RC.main(_rc_args(repo, repo["tmp"] / "d"), **(_rc_kw(repo) | {"seed_scan": None})) == RC.EXIT_ALL_PASSED
+    assert _main_with_counts(repo, git, calls, "d", seed_scan=None) == (RC.EXIT_ALL_PASSED, 1, 1, 2)
     assert seen == [RC.CONTRACT_RANGE]
     capsys.readouterr()
 
