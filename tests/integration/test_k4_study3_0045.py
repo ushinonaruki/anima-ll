@@ -16,6 +16,8 @@
   外部の受理の分類（決めた規則）と main に置く記録
 - 契約テストの口：既定の名前（集めるだけ）、完全性の判定、組①（--suite）・組②の、一つの組の一つの GO につき一度だけの札と結果、
   札の push の成否不明は未確定、範囲の既知の道。段の実行の時の OP1 は確定した記録だけを照らす（名前を集め直さない）
+- 組②の範囲の照合（小さな架空の正本と、架空の範囲）：全 branch の先端を凍結の照合と同じ出現で読む、審査済みの結果の札だけを
+  区別する、似た記録・動いた札・途中の変化・読めないものを通さない、未知があれば集める前に拒む
 - seed の範囲の手元の照合：許した根、祖先の symlink・ハードリンク・除外の実体を読まない
 """
 
@@ -2372,6 +2374,145 @@ def test_the_suite_is_run_once_per_go_and_recorded_on_its_own_claim(repo, capsys
                                  repo["measurement"]) == []
     assert RC.main(_rc_args(repo, repo["tmp"] / "s2", RUN_GO, "--suite"), **kw) == RC.EXIT_REFUSED
     assert RC.contract_ref("study3_seeds", RUN_GO) != RC.contract_ref("suite", RUN_GO)       # 組ごとに別の札
+    capsys.readouterr()
+
+
+# ---- 組②の範囲の照合：審査済みの旧い結果だけを、札の名・先端・道・中身で区別する（小さな架空の正本と、架空の範囲） ------------
+
+FAKE_RANGE = (501, 509)                    # 架空の範囲。実物の契約の番号は使わない
+FAKE_KNOWN = frozenset({"known.md"})
+FAKE_CLAIM, FAKE_OTHER = "refs/heads/claims/old/f1", "refs/heads/claims/old/f2"
+FAKE_RESULT = b'{"command": ["X=501-509"], "tests": [["t::a[502]", "passed"], ["t::b[503-w]", "passed"]]}\n'
+REFUSED = (RC.G.AttemptRefused, G.AttemptRefused)           # 口が読む gate と、テストの git が読む gate（中身は同じファイル）
+
+
+def _put_branch(work: Path, ref: str, files: dict[str, bytes]) -> str:
+    """files だけを持つ commit を、架空の正本の ref に置く（作業木に触れない）。"""
+    commit = S3.Git(work).commit_files(files, _git(work, "rev-parse", "HEAD"), "fake")
+    _git(work, "push", "--quiet", "--force", "origin", f"{commit}:{ref}")
+    return commit
+
+
+@pytest.fixture
+def scan_repo(tmp_path):
+    """架空の正本：main（決めた道 known.md と、語でない数だけの plain.md）と、審査済みとみなす札の branch。"""
+    origin, work = tmp_path / "scan_origin.git", tmp_path / "scan_work"
+    _git(tmp_path, "init", "--quiet", "--bare", "-b", "main", str(origin))
+    _git(tmp_path, "init", "--quiet", "-b", "main", str(work))
+    (work / "known.md").write_text("range 501-509\n", encoding="utf-8")
+    (work / "plain.md").write_text("5010 x502y\n", encoding="utf-8")
+    _git(work, "add", "-A")
+    _git(work, "commit", "--quiet", "-m", "base")
+    _git(work, "remote", "add", "origin", str(origin))
+    _git(work, "push", "--quiet", "origin", "main")
+    commit = _put_branch(work, FAKE_CLAIM, {"claim.json": b"{}\n", "result.json": FAKE_RESULT})
+    return work, RC.ReviewedRecord(FAKE_CLAIM, commit, "result.json", _git(work, "rev-parse", f"{commit}:result.json"),
+                                   hashlib.sha256(FAKE_RESULT).hexdigest())
+
+
+def _unknown(git, *reviewed) -> list[tuple[str, str]]:
+    return RC.unknown_contract_mentions(git, *FAKE_RANGE, known=FAKE_KNOWN, reviewed=reviewed)
+
+
+def test_the_scan_keeps_every_mention_of_the_frozen_scan_and_tells_only_the_reviewed_result_apart(scan_repo) -> None:
+    work, record = scan_repo
+    git = S3.Git(work)
+    found = RC.contract_mentions(git, RC.remote_heads(git), *FAKE_RANGE)
+    want = {("known.md", 501), ("known.md", 509), *(("result.json", n) for n in (501, 502, 503, 509))}
+    assert {(p, n) for _ref, _c, p, n in found} == set(G.scan_seed_mentions(git, *FAKE_RANGE)) == want
+    assert {(ref, c) for ref, c, p, _n in found if p == "result.json"} == {(record.ref, record.commit)}
+    assert _unknown(git) == [("result.json", FAKE_CLAIM)]              # 審査済みの記録がなければ、旧い結果は未知
+    assert _unknown(git, record) == []
+
+
+@pytest.mark.parametrize("change", ["same_content_elsewhere", "same_commit_elsewhere", "similar_content", "another_file",
+                                    "branch_named_like_head", "other_blob", "other_sha256", "other_path"])
+def test_a_mention_that_is_not_exactly_the_reviewed_result_stays_unknown(scan_repo, change) -> None:
+    work, record = scan_repo
+    want = [("result.json", FAKE_OTHER)]
+    if change == "same_content_elsewhere":
+        _put_branch(work, FAKE_OTHER, {"result.json": FAKE_RESULT})
+    elif change == "same_commit_elsewhere":
+        _git(work, "push", "--quiet", "origin", f"{record.commit}:{FAKE_OTHER}")
+    elif change == "similar_content":
+        _put_branch(work, FAKE_OTHER, {"result.json": FAKE_RESULT + b"\n"})
+    elif change == "another_file":
+        _put_branch(work, "refs/heads/topic", {"notes.md": b"501 502 503 509\n"})
+        want = [("notes.md", "refs/heads/topic")]
+    elif change == "branch_named_like_head":
+        _put_branch(work, "refs/heads/topic/HEAD", {"notes.md": b"501\n"})
+        want = [("notes.md", "refs/heads/topic/HEAD")]
+    else:
+        field, value = {"other_blob": ("blob", "0" * 40), "other_sha256": ("sha256", "0" * 64),
+                        "other_path": ("path", "claim.json")}[change]
+        record, want = record._replace(**{field: value}), [("result.json", FAKE_CLAIM)]
+    assert _unknown(S3.Git(work), record) == want
+
+
+@pytest.mark.parametrize("change", ["moved", "deleted"])
+def test_a_reviewed_claim_that_moved_or_vanished_stops_the_scan(scan_repo, change) -> None:
+    work, record = scan_repo
+    if change == "moved":
+        _put_branch(work, FAKE_CLAIM, {"claim.json": b"{}\n", "result.json": b"{}\n"})      # 範囲の数がなくても止める
+    else:
+        _git(work, "push", "--quiet", "origin", "--delete", FAKE_CLAIM)
+    with pytest.raises(REFUSED, match="審査済みの契約の結果の札"):
+        _unknown(S3.Git(work), record)
+
+
+@pytest.mark.parametrize("when", ["before_the_fetch", "during_the_read"])
+def test_a_branch_that_changes_during_the_scan_stops_it(scan_repo, when) -> None:
+    work, record = scan_repo
+
+    class Racing(S3.Git):
+        def remote_refs(self, prefix):
+            refs = super().remote_refs(prefix)
+            return refs | {"refs/heads/gone": "0" * 40} if when == "before_the_fetch" else refs
+
+        def run(self, *args, **kw):
+            res = super().run(*args, **kw)
+            if args[0] == "grep" and when == "during_the_read":
+                _put_branch(work, "refs/heads/late", {"notes.md": b"none\n"})                 # 範囲の数がなくても止める
+            return res
+    with pytest.raises(REFUSED, match="範囲の照合の間に"):
+        _unknown(Racing(work), record)
+
+
+@pytest.mark.parametrize("command, code, err", [
+    pytest.param("ls-remote", 128, b"", id="ls-remote"), pytest.param("for-each-ref", 128, b"", id="for-each-ref"),
+    pytest.param("grep", 128, b"", id="grep"), pytest.param("grep", 0, b"error: unable to read", id="grep-partial"),
+    pytest.param("rev-parse", 128, b"", id="rev-parse"), pytest.param("cat-file", 128, b"", id="cat-file")])
+def test_anything_unreadable_stops_the_scan(scan_repo, command, code, err) -> None:
+    work, record = scan_repo
+
+    class Broken(S3.Git):
+        def run(self, *args, **kw):
+            res = super().run(*args, **kw)
+            return subprocess.CompletedProcess(res.args, code, res.stdout, err) if args[0] == command else res
+    with pytest.raises(REFUSED):
+        _unknown(Broken(work), record)
+
+
+def test_the_reviewed_records_name_one_exact_claim_file() -> None:
+    record, = RC.REVIEWED_RECORDS
+    assert S3.CLAIM_REF_FORM.match(record.ref) and record.ref.startswith(f"{S3.CLAIM_REF_PREFIX}/contract/")
+    assert record.path == "result.json" and record.path not in RC.KNOWN_PATHS
+    for value, length in ((record.commit, 40), (record.blob, 40), (record.sha256, 64)):
+        assert len(value) == length and set(value) <= set("0123456789abcdef")
+
+
+def test_an_unknown_mention_refuses_the_seed_group_before_collecting(repo, capsys, monkeypatch) -> None:
+    called, claims = [], S3.Git(repo["work"]).remote_refs(f"{S3.CLAIM_REF_PREFIX}/contract")
+    unknown = [("docs/x.md", "refs/heads/a"), ("docs/x.md", "refs/heads/b")]
+    kw = _rc_kw(repo, collector=lambda *a: called.append(a)) | {"seed_scan": lambda g, a, b: unknown}
+    assert RC.main(_rc_args(repo, repo["tmp"] / "u"), **kw) == RC.EXIT_REFUSED
+    err = capsys.readouterr().err
+    assert "docs/x.md" in err and "refs/heads/a" in err and called == []
+    assert S3.Git(repo["work"]).remote_refs(f"{S3.CLAIM_REF_PREFIX}/contract") == claims
+    seen = []                                                          # コマンドの口からは、上の照合をそのまま使う
+    monkeypatch.setattr(RC, "unknown_contract_mentions", lambda g, a, b: seen.append((a, b)) or [])
+    assert RC.main(_rc_args(repo, repo["tmp"] / "d"), **(_rc_kw(repo) | {"seed_scan": None})) == RC.EXIT_ALL_PASSED
+    assert seen == [RC.CONTRACT_RANGE]
     capsys.readouterr()
 
 

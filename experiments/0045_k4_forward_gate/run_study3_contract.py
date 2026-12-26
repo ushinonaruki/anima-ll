@@ -29,7 +29,9 @@ AS2b 9101〜9106、0039 32301〜32399、0040 33301〜33399、0041 34301〜34399�
 守ること（関門の口と同じ）
 - origin が正本で、HEAD が GO の commit とちょうど同じ、作業木に変更も追跡されないファイルもない、六つのファイル（関門の五つと
   ③ の事前登録）が固定の SHA-256、--out が作業木の外で空、GO の URL の形が具体的
-- 組②の範囲の照合：正本の全 branch の先端で、39301〜39399 の数が出るのは KNOWN_PATHS だけ（必要だが十分でない）
+- 組②の範囲の照合：正本の全 branch の先端で、39301〜39399 の数が出るのは KNOWN_PATHS と、審査済みの旧い組②の結果
+  （REVIEWED_RECORDS）だけ（必要だが十分でない）。旧い結果は、札の名・先端の commit・道・blob・中身の SHA-256 がすべて同じ
+  出現だけを区別する。result.json という名・claims の全体は許さない。branch の先端が照合の間に変わる・読めないものがあれば止める
 - 組②は、集める名前が既定の EXPECTED_COUNT 件とちょうど同じ。組①は、集めた名前が空でなく重複がない
 - 外に出すのは、テストの名前と結末、その数、完全性の区分、札と結果の commit だけ。値・例外の本文・時間を出さない
 
@@ -64,6 +66,7 @@ import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from typing import NamedTuple
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -88,6 +91,27 @@ KNOWN_PATHS = R.KNOWN_PATHS | frozenset({
     "experiments/0045_k4_forward_gate/study3_preregistration.json", "experiments/0045_k4_forward_gate/STUDY3_TOOL.md",
     "experiments/0045_k4_forward_gate/run_study3_contract.py", "tests/integration/test_k4_study3_0045_seeds.py",
     "tests/integration/test_k4_study3_0045.py"})
+SCAN_GLOBS = ("*.py", "*.json", "*.yaml", "*.yml", "*.md", "*.toml", "*.txt", "*.csv")      # gate.scan_seed_mentions と同じ
+
+
+class ReviewedRecord(NamedTuple):
+    """範囲の照合で、決めた道のほかの出現として区別する、審査済みの確定した契約の結果（一つの札の一つのファイル）。"""
+
+    ref: str
+    commit: str
+    path: str
+    blob: str
+    sha256: str
+
+
+# 受理した旧い組②の結果（#228 の独立受理 #6336090723）だけ。五つの欄がすべて同じ出現だけに当たる。足すには、独立の審査と、
+# この口を変えた新しい版（測定の commit の固定のやり直し）が要る
+REVIEWED_RECORDS = (
+    ReviewedRecord(
+        ref="refs/heads/claims/0045-k4-study3/contract/f65ddc5026228c4d7189ab7ef6a91fad70ae8610df5ee5701710bd97964e078b",
+        commit="1ee913478aeb794b4f4f8522a9ba119f227e7e71", path="result.json",
+        blob="8c45c8d2803e0d46f2d039185eead48af04c7b67",
+        sha256="aae2eac2b541192de9ca4c82edfb4e1b655c79b7539957f3ee6be6358d738a48"),)
 OUTCOMES = R.OUTCOMES
 ALLOWED_STRAY = R.ALLOWED_STRAY
 
@@ -155,6 +179,69 @@ def evaluate_run(collected: list[str] | None, run: dict, expected: frozenset[str
         complete = False
     return {"complete": complete, "all_passed": all_passed and complete, "pytest_exit": code, "problems": problems,
             "tests": tests, "counts": counts, "names_outside_the_default": extra}
+
+
+def remote_heads(git) -> dict[str, str]:
+    """正本の全 branch の名（refs/heads/…）と先端の commit。読めない・一つもないときは拒む。"""
+    heads = {ref: commit for ref, commit in git.remote_refs("refs/heads").items() if ref.startswith("refs/heads/")}
+    if not heads:
+        raise G.AttemptRefused("正本の branch の一覧を読めない")
+    return heads
+
+
+def contract_mentions(git, heads: dict[str, str], first: int, last: int) -> list[tuple[str, str, str, int]]:
+    """正本の全 branch の先端の文書・設定・コードの中の、範囲の数の出現を (branch, 先端の commit, 道, 数) で返す。
+
+    取り直し・ファイルの種類・語の形は、凍結の gate.scan_seed_mentions と同じ。違いは三つ：branch と commit を落とさない、
+    先端を名でなく commit で読む（読む間に動かない）、取り直した先端が heads と違う・読めないものがあるときは拒む。除くのは、別の
+    先端を指すだけの origin/HEAD だけ（名が /HEAD で終わる branch は読む）。"""
+    space = f"refs/remotes/{git.remote}"
+    git.out("fetch", "--quiet", git.remote, f"+refs/heads/*:{space}/*", timeout=600)
+    tips = {}
+    for line in git.out("for-each-ref", "--format=%(objectname)%09%(symref)%09%(refname)", space).splitlines():
+        commit, points_to, ref = line.split("\t")
+        if not (points_to and ref == f"{space}/HEAD"):
+            tips["refs/heads/" + ref.removeprefix(f"{space}/")] = commit
+    if any(tips.get(ref) != commit for ref, commit in heads.items()):
+        raise G.AttemptRefused("範囲の照合の間に、正本の branch の先端が変わった")
+    branches: dict[str, list[str]] = {}
+    for ref, commit in tips.items():
+        branches.setdefault(commit, []).append(ref)
+    pattern = r"\b(" + "|".join(str(n) for n in range(first, last + 1)) + r")\b"
+    res = git.run("grep", "-I", "-o", "-E", pattern, *branches, "--", *SCAN_GLOBS, timeout=900)
+    if res.returncode not in (0, 1) or res.stderr:         # 読めない blob は、終了の値でなく標準エラーにだけ出ることがある
+        raise G.AttemptRefused("範囲の照合で、読めないものがある")
+    found = set()
+    for line in res.stdout.decode("utf-8", "replace").splitlines():
+        place, number = line.rsplit(":", 1)
+        commit, path = place.split(":", 1)
+        found |= {(ref, commit, path, int(number)) for ref in branches[commit]}
+    return sorted(found)
+
+
+def is_the_reviewed_file(git, record: ReviewedRecord) -> bool:
+    """その commit のその道のファイルが、審査した blob で、中身の SHA-256 も同じか（読めなければ例外で止まる）。"""
+    place = f"{record.commit}:{record.path}"
+    return (git.out("rev-parse", "--verify", place) == record.blob
+            and hashlib.sha256(git.out_bytes("cat-file", "blob", place)).hexdigest() == record.sha256)
+
+
+def unknown_contract_mentions(git, first: int, last: int, known: frozenset[str] = KNOWN_PATHS,
+                              reviewed: tuple[ReviewedRecord, ...] = REVIEWED_RECORDS) -> list[tuple[str, str]]:
+    """決めた道でも、審査済みの記録そのものでもない出現の (道, branch)。空なら照合が通る。
+
+    審査済みの記録は、一つの出現ごとに branch・先端の commit・道で当て、その場で中身を照らす（道と数にまとめた後に差し引かない）。
+    同じ中身・同じ commit でも、別の branch にあれば未知。札が正本にない・先端が違う、照合の前後で branch の一覧か先端が違うときは
+    拒む。known と reviewed は契約テストのためだけに差し替える。"""
+    heads = remote_heads(git)
+    if any(heads.get(r.ref) != r.commit for r in reviewed):
+        raise G.AttemptRefused("審査済みの契約の結果の札が、正本にないか、先端が違う")
+    found = contract_mentions(git, heads, first, last)
+    same = {(r.ref, r.commit, r.path) for r in reviewed if is_the_reviewed_file(git, r)}
+    unknown = {(path, ref) for ref, commit, path, _n in found if path not in known and (ref, commit, path) not in same}
+    if remote_heads(git) != heads:
+        raise G.AttemptRefused("範囲の照合の間に、正本の branch の一覧か先端が変わった")
+    return sorted(unknown)
 
 
 EXIT_ALL_PASSED, EXIT_NOT_ALL_PASSED, EXIT_REFUSED, EXIT_INCOMPLETE, EXIT_UNCONFIRMED = 0, 1, 2, 3, 4
@@ -381,9 +468,10 @@ def main(argv: list[str] | None = None, *, git=None, canonical=None, seed_scan=N
         areas = default_areas or default_pytest_areas
         areas_before = areas()
         if kind == "study3_seeds":
-            unknown = [(p, n) for p, n in (seed_scan or G.scan_seed_mentions)(git, *CONTRACT_RANGE) if p not in KNOWN_PATHS]
-            if unknown:
-                raise G.AttemptRefused(f"契約の seed の範囲が、決めた文書とテストのほかに出る：{sorted({p for p, _n in unknown})}")
+            unknown = (seed_scan or unknown_contract_mentions)(git, *CONTRACT_RANGE)
+            if unknown:                                    # 道ごとに、名の順で最初の branch だけを示す
+                places = {path: ref for path, ref in reversed(unknown)}
+                raise G.AttemptRefused(f"契約の seed の範囲が、決めた文書とテスト・審査済みの記録のほかに出る：{places}")
         ref = contract_ref(kind, args.go)
         if git.remote_refs(f"{S3.CLAIM_REF_PREFIX}/contract").get(ref) is not None:
             raise G.AttemptRefused("この組と GO の契約の札が正本に既にある（一つの GO につき一度だけ。走らせ直さない）")
